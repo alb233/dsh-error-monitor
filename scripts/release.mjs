@@ -387,7 +387,39 @@ const readmeNotes = (version) => {
     return version;
   }
 };
+/**
+ * `gh release create` meets the same flaky network as push; give it a few tries.
+ * Verifies with `gh release view` in case gh created it but still exited non-zero.
+ */
+async function createReleaseWithRetry(tag, notes, attempts = 3) {
+  if (!ghReady) return;
+  let lastErr = '';
+  for (let i = 1; i <= attempts; i += 1) {
+    if (i > 1) console.log('   retry ' + i + '/' + attempts);
+    try {
+      execFileSync('gh', ['release', 'create', tag, '--title', tag, '--notes', notes], {
+        stdio: 'pipe',
+        encoding: 'utf8',
+      });
+      return;
+    } catch (e) {
+      lastErr = String((e && e.stderr) || (e && e.message) || '').trim().split('\n')[0];
+    }
+    if (tryRun('gh', ['release', 'view', tag]) !== undefined) {
+      console.log('   release ' + tag + ' already exists — treated as created');
+      return;
+    }
+    await sleep(2000);
+  }
+  warn(
+    'GitHub release not created after ' + attempts + ' attempts' +
+      (lastErr ? ' (last error: ' + lastErr + ')' : '') +
+      '; retry later with: gh release create ' + tag
+  );
+}
+
 const tag = next; // existing tags in this repo are bare versions
+const notes = readmeNotes(next);
 console.log('\n6/7 tagging ' + tag + ' and creating the GitHub release');
 if (flag('no-release')) {
   console.log('   skipped (--no-release)');
@@ -403,9 +435,7 @@ if (flag('no-release')) {
   if (tryRun('git', ['push', 'origin', tag]) === undefined) {
     warn('tag not pushed; retry later with: git push origin ' + tag);
   }
-  if (ghReady && tryRun('gh', ['release', 'create', tag, '--title', tag, '--notes', readmeNotes(next)]) === undefined) {
-    warn('GitHub release not created; retry later with: gh release create ' + tag);
-  }
+  await createReleaseWithRetry(tag, notes);
 }
 
 if (flag('no-publish')) {
