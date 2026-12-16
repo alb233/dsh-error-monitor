@@ -13,10 +13,14 @@ dsh plugin add github:alb233/dsh-error-monitor
 
 ## 环境要求
 
-DSH `>=0.2.2-rc.1 <0.3.0-0`（见 `package.json` 的 `engines.dsh`）。需要 Web 客户端
-及其 `conversation.view` / `sidebar.session.row.leading` 插槽，这两者随
-`@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-ui-sidebar-right`
-提供。插件在宿主内运行，不需要单独的 Node 运行时，也不访问网络。
+DSH `>=0.2.2-rc.1 <0.4.0-0`（见 `package.json` 的 `engines.dsh`），覆盖 0.2.2-rc.1 起的
+0.2.x 与整个 0.3.x 线，含 `0.3.0-rc.2` 这类预发布版。DSH 在加载插件时按这个范围校验，
+所以 0.3.x 内的小版本和 rc 升级不需要插件跟着重新发版；0.4 起需要重新验证后再放宽上界。
+已在 `0.3.0-rc.2` 上核对插件用到的接口：`slots.inject` / `slots.register` 注册
+`conversation.view` 与 `sidebar.session.row.leading` 插槽（分别由
+`@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-ui-workspace` 提供），
+以及 `locale`、`sidebarRight.mounted`、`sessions.eventSource` 服务。
+插件在宿主内运行，不需要单独的 Node 运行时，也不访问网络。
 
 ## 适用范围与限制
 
@@ -256,6 +260,10 @@ node tools/audit-error-summaries.mjs --self-test
 布局的其他部分不受影响。
 
 ## 更新记录
+
+### 1.7.1
+
+- **兼容范围放宽到 DSH 0.3.x**：`engines.dsh` 从 `>=0.2.2-rc.1 <0.3.0-0` 改为 `>=0.2.2-rc.1 <0.4.0-0`，覆盖 0.2.x 与整个 0.3.x（含预发布版）。此前 DSH 0.3.x 会在加载时按 `engines.dsh` 判为不兼容；插件代码未改动，所用插槽与服务接口已在 `0.3.0-rc.2` 上核对仍存在。0.4 起需重新验证后再放宽上界。
 
 ### 1.7.0
 
