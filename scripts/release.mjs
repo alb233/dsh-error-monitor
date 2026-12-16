@@ -463,13 +463,28 @@ console.log('\n6/7 updating the installed plugin copy (optional)');
 if (pluginDir) {
   const src = path.join(root, 'client.js');
   const dst = path.join(pluginDir, 'client.js');
-  if (dryRun) {
+  const installedName = (() => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8')).name || '';
+    } catch {
+      return '';
+    }
+  })();
+  if (!fs.existsSync(pluginDir)) {
+    console.log('   installed plugin not found at ' + pluginDir + '; skipped');
+  } else if (installedName !== PKG) {
+    // DSH materializes a client row by the installed package's name, so this
+    // bundle only loads in a copy installed as PKG. A copy still sitting under
+    // another name (a local scaffold id) would stop loading after the copy.
+    warn(
+      'installed copy at ' + pluginDir + ' is ' + (installedName || 'not a package') + ', not ' + PKG +
+        '; skipped the copy — client.js registers under ' + PKG + ' and would not load there',
+    );
+  } else if (dryRun) {
     console.log('   [dry] copy the released client.js -> ' + dst);
-  } else if (fs.existsSync(pluginDir)) {
+  } else {
     fs.copyFileSync(src, dst);
     console.log('   copied ' + dst + ' — fully quit and restart DSH to load it');
-  } else {
-    console.log('   installed plugin not found at ' + pluginDir + '; skipped');
   }
 } else {
   console.log('   no plugin directory configured; skipped');
