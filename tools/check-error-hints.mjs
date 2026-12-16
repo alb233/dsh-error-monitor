@@ -94,7 +94,18 @@ const cases = [
   // Extended signatures: an image refusal worded differently, a compression that
   // was refused instead of failing on anchors, and a missing provider key.
   ['Error: cannot read "a.png" as an image: model "deepseek-v4.1-flash" does not declare image input', 'cause.vision'],
-  ['Error: [Compression refused: no net shrink — the summary you supplied is not smaller than the range it replaces]', 'cause.compress'],
+  ['Error: [Compression refused: no net shrink — the summary you supplied is not smaller than the range it replaces]', 'cause.compressnoop'],
+  ['Error: [Compression FAILED: Total compressible content too small (4981 chars across 1 range(s), min 5000). Combine more messages into one call.]', 'cause.compresssmall'],
+  ['Error: [Compression FAILED: no valid ranges parsed (kind=content-not-array, dropped=1). Rejected entries: entry 1: content is not an array]', 'cause.compressformat'],
+  ['Error: [Compression FAILED: Batch rejected before folding any range — 1 of 1 requested range(s) failed during application: range m00100..m00140: Range would split 1 turn(s) at the protected-zone boundary]', 'cause.compresssplit'],
+  ['Tool call "pwsh": Unexpected non-whitespace character after JSON at position 120 (line 1 column 121). Received arguments: {"command":"dir"}{"description":"x"} [MALFORMED_RESPONSE]', 'cause.malformed'],
+  ['read :: cannot read "C:\\\\p\\\\a.md": not found', 'cause.enoent'],
+  ['present :: Cannot present C:\\\\p\\\\a.md: file not found. Check the path, create the file if needed, and retry.', 'cause.enoent'],
+  ['mnemon_subagent_result :: result.result must be an object', 'cause.invalidargs'],
+  ['session_event_search :: event_types must contain at least one value when supplied', 'cause.invalidargs'],
+  ['novel_project_create :: title 与 premise 都必须非空', 'cause.invalidargs'],
+  ['Upstream response stream was interrupted [PI_AI_ERROR]', 'cause.reset'],
+  ['context deadline exceeded [PI_AI_ERROR]', 'cause.timeout'],
   ['Error: DeepSeek search has no API key for "DEEPSEEK_API_KEY" [WEB_PROVIDER_CREDENTIAL_MISSING]', 'cause.auth'],
   // Preflight denials mined from actual sessions (path hard-gate, exit code):
   // keep them specific instead of letting generic "not found" or "timeout" win.

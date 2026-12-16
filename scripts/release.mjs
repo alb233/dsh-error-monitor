@@ -2,13 +2,16 @@
 /**
  * One-command release for @alb233/dsh-error-monitor.
  *
- *   node scripts/release.mjs                        # patch bump, commit, push, tag, publish
- *   node scripts/release.mjs --bump minor --yes     # same, no prompt
+ *   node scripts/release.mjs                        # release the version in package.json as-is
+ *   node scripts/release.mjs --bump patch --yes     # bump first (patch | minor | major), no prompt
  *   node scripts/release.mjs --dry-run              # print what would happen, touch nothing
- *   node scripts/release.mjs --readme               # also copy the plugin README
- *   node scripts/release.mjs --message "fix: x"     # commit pending client.js/README.md first
  *
- * The script never rewrites history: it copies, commits, pushes a fast-forward and
+ * This repository is the source of truth: client.js and README.md are published
+ * from here and are never copied from an installed plugin directory. The version
+ * only changes when --bump asks for it; without it the current package.json
+ * version is released, and the preflight stops if npm already has that version.
+ *
+ * The script never rewrites history: it commits, pushes a fast-forward and
  * publishes. Anything it cannot prove — clean tree, in sync with origin, version still
  * free upstream — stops it before the first irreversible step.
  *
@@ -36,8 +39,6 @@ const PROXIES = [
 ];
 /** The registry can take a minute or two to expose a fresh version. */
 const REGISTRY_WAIT_MS = 180_000;
-/** Files a release may pick up from the plugin directory without a manual commit. */
-const SYNCED_FILES = new Set(['client.js', 'README.md']);
 
 /* ---- privacy gate: nothing machine-specific may leave this repository ---- */
 const BINARY = /\.(png|jpe?g|gif|webp|ico|mp4|mov|zip|tgz|gz|woff2?|ttf|pdf)$/i;
@@ -116,9 +117,6 @@ function scanPrivacy(files) {
 /** Refuse to publish anything that names this machine, its user, or a secret. */
 function privacyGate() {
   const files = publishFiles();
-  for (const extra of [path.join(pluginDir, 'client.js'), path.join(pluginDir, 'README.md')]) {
-    if (fs.existsSync(extra)) files.add(extra);
-  }
   const hits = scanPrivacy(files);
   if (hits.length === 0) {
     console.log('privacy   ' + files.size + ' publishable file(s) clean');
@@ -145,9 +143,7 @@ const opt = (name, fallback) => {
 
 const dryRun = flag('dry-run');
 const yes = flag('yes');
-const bump = opt('bump', 'patch');
-const copyReadme = flag('readme');
-const message = opt('message', 'fix: sync client.js from the plugin directory');
+const bump = opt('bump', 'none');
 const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const npmWin = (cmd) => cmd === NPM && process.platform === 'win32';
 const startedAt = Date.now();
@@ -264,22 +260,29 @@ async function pushWithRetry(attempts = 3) {
   die('push never reached origin/main; the commit stays local — push it later with: git push origin HEAD:main');
 }
 
+if (argv.includes('--bump') && !['patch', 'minor', 'major'].includes(bump)) {
+  die('--bump expects patch, minor or major (got ' + (bump === 'none' ? 'nothing' : bump) + ')');
+}
+if (argv.includes('--readme')) {
+  die('--readme is gone: README.md is published from this repository, never copied from an installed plugin');
+}
+if (argv.includes('--message')) {
+  die('--message is gone: commit your source changes first; the release only commits its own version bump');
+}
+
 const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 process.chdir(root);
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 if (pkg.name !== PKG) die('package.json is ' + pkg.name + ', expected ' + PKG);
 
-/* Where the working copy of the plugin lives is machine-specific — never commit it. */
+/* Where the plugin is installed on this machine is machine-specific — never commit it. */
 const localConfig = path.join(root, 'release.local.json');
 const configured = fs.existsSync(localConfig)
   ? JSON.parse(fs.readFileSync(localConfig, 'utf8')).pluginDir || ''
   : '';
 const pluginDir = opt('plugin', process.env.DSH_ERROR_MONITOR_PLUGIN || configured);
-if (!pluginDir) {
-  die(
-    'no plugin directory: pass --plugin <dir>, set DSH_ERROR_MONITOR_PLUGIN, ' +
-      'or create release.local.json (gitignored) with {"pluginDir": "..."}',
-  );
+if (pluginDir && !fs.existsSync(pluginDir)) {
+  warn('plugin directory not found (' + pluginDir + '); skipping the post-release copy');
 }
 
 const [major, minor, patch] = pkg.version.split('.').map(Number);
@@ -288,29 +291,23 @@ const next =
     ? major + 1 + '.0.0'
     : bump === 'minor'
       ? major + '.' + (minor + 1) + '.0'
-      : major + '.' + minor + '.' + (patch + 1);
+      : bump === 'patch'
+        ? major + '.' + minor + '.' + (patch + 1)
+        : pkg.version;
 
 console.log('repo      ' + root);
 console.log('package   ' + PKG);
-console.log('version   ' + pkg.version + ' -> ' + next + ' (' + bump + ')');
-console.log('plugin    ' + pluginDir);
-console.log('readme    ' + (copyReadme ? 'also copied from the plugin' : 'left alone'));
+console.log('version   ' + (bump === 'none' ? pkg.version + ' (as in package.json; pass --bump to change it)' : pkg.version + ' -> ' + next + ' (' + bump + ')'));
+console.log('sources   client.js and README.md are published as they are in the repo');
 console.log('');
 
 /* ---- preflight: nothing that would make the push or the publish fail ---- */
 
-/* A dirty tree is fine only when the changes are the files this release copies. */
 const dirty = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim();
-let pendingChanges = 0;
 if (dirty !== '') {
   const lines = dirty.split('\n').map((line) => line.trim()).filter(Boolean);
-  const foreign = lines.filter((line) => !SYNCED_FILES.has(line.slice(3).trim()));
-  if (foreign.length > 0) {
-    if (dryRun) warn('changes outside the release scope (ignored in a dry run):\n' + foreign.join('\n'));
-    else die('working tree has changes this release does not own:\n' + foreign.join('\n'));
-  }
-  pendingChanges = lines.length - foreign.length;
-  console.log('pending   ' + pendingChanges + ' change(s) in ' + [...SYNCED_FILES].join(' / ') + ' will be committed first');
+  if (dryRun) warn('uncommitted changes would stop a real run (commit them first):\n' + lines.join('\n'));
+  else die('working tree is not clean; commit these changes first:\n' + lines.join('\n'));
 }
 
 await ensureOrigin();
@@ -328,14 +325,11 @@ console.log('npm user  ' + npmUser.trim());
 const ghReady = tryRun('gh', ['auth', 'status']) !== undefined;
 if (!ghReady) warn('gh is not available; the GitHub release will be skipped (tag and npm still go out)');
 
-const clientSrc = path.join(pluginDir, 'client.js');
-const readmeSrc = path.join(pluginDir, 'README.md');
-if (!fs.existsSync(clientSrc)) die('plugin client.js not found at ' + clientSrc);
-if (copyReadme && !fs.existsSync(readmeSrc)) die('plugin README.md not found at ' + readmeSrc);
-
 const info = await registryInfo();
 if (info === undefined) die('cannot read ' + REGISTRY + ' — check the network and retry');
-if (info.versions && info.versions[next]) die('version ' + next + ' already exists on npm; pick another bump');
+if (info.versions && info.versions[next]) {
+  die('version ' + next + ' already exists on npm; bump the version first (--bump patch | minor | major)');
+}
 
 if (!yes && !dryRun) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -345,33 +339,30 @@ if (!yes && !dryRun) {
 }
 
 /* ---- the release itself ---- */
-console.log('\n1/7 committing pending source changes');
-if (pendingChanges > 0) {
-  run('git', ['add', 'client.js', 'README.md'], { mutating: true });
-  run('git', ['commit', '-m', message], { mutating: true });
+console.log('\n1/7 ' + (bump === 'none' ? 'keeping the version from package.json' : 'bumping the version'));
+if (bump === 'none') {
+  console.log('   ' + next + ' (unchanged)');
+} else if (dryRun) {
+  console.log('   [dry] write package.json version ' + next + ' and commit "' + next + ': release"');
 } else {
-  console.log('   nothing pending');
+  pkg.version = next;
+  fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+  run('git', ['add', 'package.json'], { mutating: true });
+  run('git', ['commit', '-m', next + ': release'], { mutating: true });
 }
 
-console.log('2/7 copying client.js');
-if (dryRun) console.log('   [dry] copy ' + clientSrc + ' -> client.js');
-else fs.copyFileSync(clientSrc, 'client.js');
-if (copyReadme) {
-  console.log('   copying README.md');
-  if (dryRun) console.log('   [dry] copy ' + readmeSrc + ' -> README.md');
-  else fs.copyFileSync(readmeSrc, 'README.md');
+console.log('2/7 verifying the committed release sources');
+if (dryRun) {
+  console.log('   [dry] would check that the release commit sits directly on origin/main');
+} else {
+  const headNow = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const base = bump === 'none' ? headNow : execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim();
+  if (base !== upstream) die('HEAD moved during the release; origin/main is still ' + upstream);
+  if (execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '') die('working tree is no longer clean');
 }
+console.log('   client.js and README.md are the committed repo files, as privacyGate scanned them');
 
-console.log('3/7 bumping version to ' + next);
-pkg.version = next;
-if (dryRun) console.log('   [dry] write package.json version ' + next);
-else fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
-
-console.log('4/7 committing');
-run('git', ['add', '-A'], { mutating: true });
-run('git', ['commit', '-m', next + ': release'], { mutating: true });
-
-console.log('5/7 pushing to origin/main');
+console.log('3/7 pushing to origin/main');
 await pushWithRetry();
 
 /* The GitHub release follows the tag, so the repository and the release never drift. */
@@ -420,7 +411,7 @@ async function createReleaseWithRetry(tag, notes, attempts = 3) {
 
 const tag = next; // existing tags in this repo are bare versions
 const notes = readmeNotes(next);
-console.log('\n6/7 tagging ' + tag + ' and creating the GitHub release');
+console.log('\n4/7 tagging ' + tag + ' and creating the GitHub release');
 if (flag('no-release')) {
   console.log('   skipped (--no-release)');
 } else if (dryRun) {
@@ -439,9 +430,9 @@ if (flag('no-release')) {
 }
 
 if (flag('no-publish')) {
-  console.log('\n7/7 publishing skipped (--no-publish)');
+  console.log('\n5/7 publishing skipped (--no-publish)');
 } else {
-  console.log('\n7/7 publishing to npm');
+  console.log('\n5/7 publishing to npm');
   run(NPM, ['publish', '--registry', REGISTRY], {
     mutating: true,
     hint: 'check npm auth with: npm whoami --registry ' + REGISTRY,
@@ -465,6 +456,23 @@ if (flag('no-publish')) {
       warn('do not republish: check npm view ' + PKG + ' version --registry ' + REGISTRY);
     }
   }
+}
+
+/* The installed copy is a consumer of the release, never a source for it. */
+console.log('\n6/7 updating the installed plugin copy (optional)');
+if (pluginDir) {
+  const src = path.join(root, 'client.js');
+  const dst = path.join(pluginDir, 'client.js');
+  if (dryRun) {
+    console.log('   [dry] copy the released client.js -> ' + dst);
+  } else if (fs.existsSync(pluginDir)) {
+    fs.copyFileSync(src, dst);
+    console.log('   copied ' + dst + ' — fully quit and restart DSH to load it');
+  } else {
+    console.log('   installed plugin not found at ' + pluginDir + '; skipped');
+  }
+} else {
+  console.log('   no plugin directory configured; skipped');
 }
 
 console.log(

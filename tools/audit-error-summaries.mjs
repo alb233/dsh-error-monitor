@@ -6,8 +6,9 @@
  * replays a session log through the same folding rules the plugin uses and prints
  * exactly what the card and the outgoing prompt would say — no tokens, no clicks.
  *
- * It mirrors `describeError` / `foldErrors` in
- * `client.js` in this repository.
+ * It mirrors `describeError` / `foldErrors` / `groupRecords` in `client.js` in this
+ * repository, and lifts the cause table and its wording straight out of the bundle
+ * so every record is also printed with the cause and the next step the card gives.
  * When that plugin's extraction changes, change this file in the same commit.
  *
  * Usage:
@@ -17,6 +18,7 @@
  *   node tools/audit-error-summaries.mjs --children # subagent sessions of that session
  *   node tools/audit-error-summaries.mjs --children --file <parent session.v4.jsonl.zstd>
  *   node tools/audit-error-summaries.mjs --self-test  # replay the fixtures, no log needed
+ *   node tools/audit-error-summaries.mjs --locale en  # cause/next wording in English (default zh)
  *
  * `--children` takes the newest session as the parent unless `--file` names one;
  * `--all` is ignored in that mode. A parent that never delegated prints
@@ -27,9 +29,80 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 import { CASES } from './audit-error-summaries.fixtures.mjs';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
 const SESSIONS_ROOT = path.join(os.homedir(), '.dsh', 'sessions');
+
+/* ---------------------------------------------------- cause attribution */
+
+/**
+ * The cause table, the next-step table and both dictionaries live inside the
+ * plugin bundle. Lift them out of `../client.js` instead of copying them here:
+ * the audit then tests the exact signatures the panel ships with, and a rule
+ * added to the plugin shows up in the next audit run without a second edit.
+ */
+function loadAttribution() {
+  const file = path.join(here, '..', 'client.js');
+  if (!fs.existsSync(file)) return null;
+  const src = fs.readFileSync(file, 'utf8');
+  const OPEN = '/* --- error causes (start) --- */';
+  const CLOSE = '/* --- error causes (end) --- */';
+  const start = src.indexOf(OPEN);
+  const end = src.indexOf(CLOSE);
+  if (start === -1 || end === -1 || end < start) return null;
+  const body = src.slice(start + OPEN.length, end);
+  const { explainFailure, NEXT_ACTIONS } = new Function(body + '\nreturn { explainFailure, NEXT_ACTIONS };')();
+  const marker = 'const MESSAGES = ';
+  const from = src.indexOf(marker);
+  const anchor = src.indexOf('const PLACEHOLDER', from);
+  const to = src.lastIndexOf('};', anchor);
+  const MESSAGES =
+    from === -1 || anchor === -1 || to < from
+      ? null
+      : new Function('return ' + src.slice(from + marker.length, to + 1))();
+  const loop = /const LOOP_MIN_COUNT = (\d+)/.exec(src);
+  return { explainFailure, NEXT_ACTIONS, MESSAGES, LOOP_MIN_COUNT: loop === null ? 3 : Number(loop[1]) };
+}
+
+const ATTRIBUTION = loadAttribution();
+
+/** The fold's `causeKeyOf(record)`: same four fields, same order, same signature table. */
+function causeKeyOf(record) {
+  if (ATTRIBUTION === null) return null;
+  const parts = [record.detail, record.message, record.code === null || record.code === undefined ? '' : String(record.code), record.raw];
+  const text = parts.filter((part) => typeof part === 'string' && part !== '').join('\n');
+  return ATTRIBUTION.explainFailure(text);
+}
+
+/** Same lookup and placeholder rules as translator() in the bundle. */
+function translate(locale, key, params) {
+  const tables = ATTRIBUTION === null ? null : ATTRIBUTION.MESSAGES;
+  if (tables === null) return '';
+  let text = (tables[locale] || tables.en || {})[key];
+  if (text === undefined) text = (tables.en || {})[key];
+  if (text === undefined) return '';
+  if (params === undefined) return text;
+  return text.replace(/\{(\w+)\}/g, (whole, name) =>
+    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : whole,
+  );
+}
+
+/**
+ * A card's cause line and its next step: the attributed key, the cause sentence
+ * the reader sees, and the advice under it (including the loop wording once a
+ * failure has repeated to the plugin's threshold).
+ */
+function explainRecord(record, locale) {
+  const cause = typeof record.cause === 'string' ? record.cause : null;
+  const causeText = cause === null ? '' : translate(locale, cause);
+  const nextKey = (cause !== null && ATTRIBUTION.NEXT_ACTIONS[cause]) || 'next.default';
+  const plain = translate(locale, nextKey);
+  const loop = typeof record.count === 'number' && record.count >= ATTRIBUTION.LOOP_MIN_COUNT;
+  const nextText = loop ? translate(locale, 'next.loop', { next: plain }) : plain;
+  return { cause, causeText, nextText };
+}
 
 /* ---------------------------------------------------------- plugin mirror */
 
@@ -428,18 +501,33 @@ function summarize(records) {
   return { bySource: Object.fromEntries(bySource), byCode: Object.fromEntries(codes) };
 }
 
-function audit(file) {
+function audit(file, locale) {
   const records = foldErrors(readEvents(file));
+  // The panel attributes each record during the fold (`record.cause = causeKeyOf(record)`);
+  // doing it here with the same table is what lets the audit print the card's cause.
+  for (const record of records) record.cause = causeKeyOf(record);
   const groups = groupRecords(records);
+  const causeBySeq = new Map(records.map((record) => [record.seq, record.cause]));
+  for (const group of groups) group.cause = causeBySeq.get(group.seq) ?? null;
   const { bySource, byCode } = summarize(records);
+  const causes = new Map();
+  for (const record of records) {
+    const key = record.cause === null ? '(none)' : record.cause;
+    causes.set(key, (causes.get(key) ?? 0) + 1);
+  }
+  const attributed = records.filter((record) => record.cause !== null).length;
   console.log('session:', file);
   console.log('records:', records.length, '| groups:', groups.length, '| by source:', JSON.stringify(bySource));
   console.log('by code:', JSON.stringify(byCode));
+  console.log('causes:', JSON.stringify(Object.fromEntries(causes)), '| attributed', attributed + '/' + records.length);
   console.log('');
   for (const record of groups.slice(0, 20)) {
     const repeat = record.count > 1 ? ' | ×' + record.count + ' seqs ' + record.seqs.join(',') : '';
     console.log('· seq', record.seq, repeat, '| turn', record.turn, '| step', record.step, '| code', record.code);
     console.log('  card/prompt:', record.message);
+    const { cause, causeText, nextText } = explainRecord(record, locale);
+    console.log('  cause:', cause === null ? '(none)' : cause, causeText === '' ? '' : '— ' + causeText);
+    console.log('  next:', nextText === '' ? '(none)' : nextText);
     if (record.usage !== undefined && record.usage !== null) {
       const total = record.usage.input + record.usage.cache;
       console.log(
@@ -471,7 +559,7 @@ function childrenOf(parentFile) {
   return children.sort((left, right) => right.mtime - left.mtime);
 }
 
-function auditChildren(parentFile) {
+function auditChildren(parentFile, locale) {
   const parent = readHeader(parentFile);
   const children = childrenOf(parentFile);
   console.log('parent session:', parent === undefined ? '(unknown)' : parent.id);
@@ -483,6 +571,7 @@ function auditChildren(parentFile) {
   let total = 0;
   for (const child of children) {
     const records = foldErrors(readEvents(child.file));
+    for (const record of records) record.cause = causeKeyOf(record);
     total += records.length;
     const { bySource, byCode } = summarize(records);
     const depth = typeof child.header.delegationDepth === 'number' ? child.header.delegationDepth : '?';
@@ -492,7 +581,10 @@ function auditChildren(parentFile) {
       console.log('  by source:', JSON.stringify(bySource));
       console.log('  by code:', JSON.stringify(byCode));
       for (const record of records.slice(0, 5)) {
+        const { cause, causeText, nextText } = explainRecord(record, locale);
         console.log('    seq', record.seq, '| code', record.code, '→', record.message);
+        console.log('      cause:', cause === null ? '(none)' : cause, causeText === '' ? '' : '— ' + causeText);
+        console.log('      next:', nextText === '' ? '(none)' : nextText);
       }
     }
   }
@@ -500,11 +592,33 @@ function auditChildren(parentFile) {
   console.log('total failures in subagent sessions:', total);
 }
 
-function runSelfTest() {
+function runSelfTest(locale) {
   let failed = 0;
+  if (ATTRIBUTION === null) {
+    console.log('FAIL could not load the cause table and messages from ../client.js');
+    console.log('');
+    console.log('self-test: attribution unavailable');
+    process.exit(1);
+  }
   for (const testCase of CASES) {
     const records = foldErrors(testCase.events);
+    for (const record of records) record.cause = causeKeyOf(record);
+    const groups = groupRecords(records);
+    for (const group of groups) {
+      const source = records.find((record) => record.seq === group.seq);
+      if (source !== undefined) group.cause = source.cause;
+    }
     const problems = [];
+    for (const record of records) {
+      if (record.cause === null) continue;
+      for (const which of ['causeText', 'nextText']) {
+        for (const loc of ['zh', 'en']) {
+          if (explainRecord(record, loc)[which] === '') {
+            problems.push('seq ' + record.seq + ' ' + record.cause + ' has no ' + which + ' in ' + loc);
+          }
+        }
+      }
+    }
     if (records.length !== testCase.expect.length) {
       problems.push('records: expected ' + testCase.expect.length + ', got ' + records.length);
     }
@@ -524,9 +638,28 @@ function runSelfTest() {
           );
         }
       }
+      if (want.cause !== undefined) {
+        const gotCause = got.cause === null ? null : got.cause;
+        if (gotCause !== want.cause) {
+          problems.push('#' + index + ' cause: expected ' + JSON.stringify(want.cause) + ', got ' + JSON.stringify(gotCause));
+        }
+      }
+      if (want.causeText !== undefined || want.nextText !== undefined) {
+        for (const which of ['causeText', 'nextText']) {
+          if (want[which] === undefined) continue;
+          const expected = want[which][locale];
+          if (expected === undefined) {
+            problems.push('#' + index + ' ' + which + ': fixture has no ' + locale + ' wording');
+            continue;
+          }
+          const gotText = explainRecord(got, locale)[which];
+          if (gotText !== expected) {
+            problems.push('#' + index + ' ' + which + ' (' + locale + '): expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(gotText));
+          }
+        }
+      }
     });
     if (testCase.expectGroups !== undefined) {
-      const groups = groupRecords(records);
       if (groups.length !== testCase.expectGroups.length) {
         problems.push('groups: expected ' + testCase.expectGroups.length + ', got ' + groups.length);
       }
@@ -540,6 +673,20 @@ function runSelfTest() {
           problems.push(
             'group #' + index + ' seqs: expected ' + want.seqs.join(',') + ', got ' + got.seqs.join(','),
           );
+        }
+        if (want.cause !== undefined && got.cause !== want.cause) {
+          problems.push('group #' + index + ' cause: expected ' + JSON.stringify(want.cause) + ', got ' + JSON.stringify(got.cause));
+        }
+        if (want.nextText !== undefined) {
+          const expected = want.nextText[locale];
+          if (expected === undefined) {
+            problems.push('group #' + index + ' nextText: fixture has no ' + locale + ' wording');
+          } else {
+            const gotText = explainRecord(got, locale).nextText;
+            if (gotText !== expected) {
+              problems.push('group #' + index + ' nextText (' + locale + '): expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(gotText));
+            }
+          }
         }
       });
     }
@@ -557,8 +704,10 @@ function runSelfTest() {
 }
 
 const args = process.argv.slice(2);
+const localeIndex = args.indexOf('--locale');
+const locale = localeIndex >= 0 && args[localeIndex + 1] === 'en' ? 'en' : 'zh';
 if (args.includes('--self-test')) {
-  runSelfTest();
+  runSelfTest(locale);
 }
 const fileIndex = args.indexOf('--file');
 const explicit = fileIndex >= 0 && args[fileIndex + 1] ? args[fileIndex + 1] : undefined;
@@ -571,9 +720,9 @@ if (newest === undefined) {
 }
 
 if (args.includes('--children')) {
-  auditChildren(newest);
+  auditChildren(newest, locale);
 } else if (args.includes('--all')) {
-  for (const target of logs) audit(target.file);
+  for (const target of logs) audit(target.file, locale);
 } else {
-  audit(newest);
+  audit(newest, locale);
 }
