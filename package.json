@@ -1,6 +1,6 @@
 {
   "name": "@alb233/dsh-error-monitor",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "type": "module",
   "scripts": {
     "check": "node tools/build-bundle.mjs --check && node tools/check-render.mjs && node tools/check-triage.mjs && node tools/check-locale-keys.mjs && node tools/check-error-hints.mjs && node tools/check-repair-commands.mjs && node tools/check-fix-marker.mjs && node tools/check-subagent-prompts.mjs && node tools/check-main-hints.mjs && node tools/check-client-load.mjs",
