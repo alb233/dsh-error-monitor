@@ -14,22 +14,23 @@ import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'client.js'), 'utf8');
+const triage = readFileSync(join(here, '..', 'src', 'triage.js'), 'utf8');
 
 const cases = [];
 const check = (name, ok, detail) => cases.push({ name, ok: ok === true, detail });
 
 check(
   'a thrashing loop is counted by tool + cause, not by identical text',
-  source.includes('const THRASH_MIN_COUNT = 3;') &&
-    /function thrashKeyOf\(group\)[\s\S]{0,400}?tool \+ String\.fromCharCode\(0\) \+ cause/.test(source) &&
-    source.includes('counts.set(key, (counts.get(key) ?? 0) + 1);'),
+  triage.includes('const THRASH_MIN_COUNT = 3;') &&
+    /function thrashKeyOf\(group\)[\s\S]{0,400}?tool \+ String\.fromCharCode\(0\) \+ cause/.test(triage) &&
+    triage.includes('thrashCounts.set(key, (thrashCounts.get(key) ?? 0) + 1);'),
   'thrashCounts keys on tool+cause',
 );
 
 check(
   'a thrashing group is pulled out of the self-heal fold',
-  /group\.count < LOOP_MIN_COUNT &&\s+thrashOf\(group\) < THRASH_MIN_COUNT/.test(source),
-  'isNoteGroup requires the thrash count to be low',
+  /!resolved &&[\s\S]{0,200}?count < LOOP_MIN_COUNT &&\s+thrashCount < THRASH_MIN_COUNT/.test(triage),
+  'a self-heal note requires both the identical-text count and the thrash count to be low',
 );
 
 check(

@@ -1,67 +1,51 @@
-// Guards the repair handshake: the marker the agent is told to write, and the
-// scan that turns it into a resolved mark. The scan is lifted out of the bundle
-// and run against synthetic events, so a regex change that stops matching the
-// prompt's exact wording fails here rather than quietly never closing the loop.
-//
-// Child generations restart their sequence numbers at 1, so a bare "seq=12" must
-// only touch the parent, and a child's marker must name that child.
+/**
+ * Guards the repair handshake. The scan itself is a pure module (src/markers.js),
+ * imported here directly and exercised on synthetic events; the prompt templates
+ * it depends on are checked against the bundle that actually ships.
+ *
+ * The scan is deliberately conservative: only a final answer's trailing block
+ * of standalone marker lines counts. A fenced example, a quoted line, a remark
+ * after the marker, or a message that still calls tools must never resolve a
+ * card. Run: node tools/check-fix-marker.mjs
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fixedSeqsIn } from '../src/markers.js';
 
-const clientPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js');
-const src = fs.readFileSync(clientPath, 'utf8');
-
-const start = src.indexOf('const FIXED_MARKER');
-if (start < 0) throw new Error('FIXED_MARKER not found in client.js');
-const endMarker = 'return { parent, children };\n    }';
-const end = src.indexOf(endMarker, start);
-if (end < 0) throw new Error('fixedSeqsIn body not found');
-const body = src.slice(start, end + endMarker.length);
-
-const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-const durableEvent = (entry) =>
-  isRecord(entry) && isRecord(entry.event) && (entry.type === 'event' || entry.type === 'durable')
-    ? entry.event
-    : undefined;
-
-const { fixedSeqsIn, FIXED_MARKER } = new Function(
-  'isRecord',
-  'durableEvent',
-  body + '\nreturn { fixedSeqsIn, FIXED_MARKER };',
-)(isRecord, durableEvent);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const src = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8');
 
 const message = (seq, parts) => ({
   type: 'event',
-  event: { type: 'assistant/message', seq, time: 1, data: { message: { role: 'assistant', content: parts } } },
+  event: { type: 'assistant/message', seq, time: seq, data: { message: { role: 'assistant', content: parts } } },
 });
 const text = (body) => ({ type: 'text', text: body });
 const reasoning = (body) => ({ type: 'reasoning', text: body });
+const call = { type: 'tool-call', id: 'c', name: 'pwsh', arguments: '{}' };
 
 const parents = (result) => [...result.parent].sort((a, b) => a - b);
 const children = (result) =>
   Object.fromEntries([...result.children].map(([id, set]) => [id, [...set].sort((a, b) => a - b)]));
 
 const cases = [
-  ['single marker in the final answer', [message(9, [text('修好了。\nERROR-MONITOR-FIXED seq=123')])], [123], {}],
-  ['marker inside a code fence', [message(9, [text('```\nERROR-MONITOR-FIXED seq=44\n```')])], [44], {}],
-  ['several markers in one reply', [message(9, [text('ERROR-MONITOR-FIXED seq=7\nERROR-MONITOR-FIXED seq=8')])], [7, 8], {}],
-  [
-    'child marker goes into its own bucket, parent untouched',
-    [message(9, [text('ERROR-MONITOR-FIXED seq=12 child=agent-3')])],
-    [],
-    { 'agent-3': [12] },
-  ],
-  [
-    'same seq for parent and child stay apart',
-    [message(9, [text('ERROR-MONITOR-FIXED seq=12\nERROR-MONITOR-FIXED seq=12 child=ab')])],
-    [12],
-    { ab: [12] },
-  ],
+  ['single marker trailing the final answer', [message(9, [text('修好了。\nERROR-MONITOR-FIXED seq=123')])], [123], {}],
+  ['marker inside a fenced code block is an example, not a report', [message(9, [text('```\nERROR-MONITOR-FIXED seq=44\n```')])], [], {}],
+  ['marker inside an unclosed fence is ignored', [message(9, [text('```text\nERROR-MONITOR-FIXED seq=45')])], [], {}],
+  ['marker in inline code is a quotation', [message(9, [text('末尾写 `ERROR-MONITOR-FIXED seq=46`')])], [], {}],
+  ['marker followed by more prose is not the closing line', [message(9, [text('ERROR-MONITOR-FIXED seq=47\n希望有帮助。')])], [], {}],
+  ['marker preceded by prose and a closed code block still counts', [message(9, [text('重跑通过：\n```sh\nnpm test\n```\nERROR-MONITOR-FIXED seq=6')])], [6], {}],
+  ['several markers in one trailing block', [message(9, [text('ERROR-MONITOR-FIXED seq=7\nERROR-MONITOR-FIXED seq=8')])], [7, 8], {}],
+  ['trailing spaces around the marker line are tolerated', [message(9, [text('  ERROR-MONITOR-FIXED seq=9  ')])], [9], {}],
+  ['child marker goes into its own bucket, parent untouched', [message(9, [text('ERROR-MONITOR-FIXED seq=12 child=agent-3')])], [], { 'agent-3': [12] }],
+  ['same seq for parent and child stay apart', [message(9, [text('ERROR-MONITOR-FIXED seq=12\nERROR-MONITOR-FIXED seq=12 child=ab')])], [12], { ab: [12] }],
   ['reasoning text alone must not count', [message(9, [reasoning('ERROR-MONITOR-FIXED seq=5')])], [], {}],
   ['prose without the marker', [message(9, [text('已修好，重跑成功。')])], [], {}],
   ['malformed marker (no seq)', [message(9, [text('ERROR-MONITOR-FIXED ok')])], [], {}],
-  ['tool-call parts are ignored', [message(9, [{ type: 'tool-call', id: 'c', name: 'pwsh', arguments: '{}' }])], [], {}],
+  ['tool-call parts are ignored', [message(9, [call])], [], {}],
+  ['a message that still calls tools is not the final answer', [message(9, [text('ERROR-MONITOR-FIXED seq=13'), call])], [], {}],
+  ['an earlier report superseded by later work does not resolve anything', [message(8, [text('ERROR-MONITOR-FIXED seq=14')]), message(9, [text('继续排查别的问题')])], [], {}],
+  ['only the newest assistant message is read', [message(8, [text('ERROR-MONITOR-FIXED seq=15')]), message(9, [text('好了，重跑成功。\nERROR-MONITOR-FIXED seq=16')])], [16], {}],
 ];
 
 let failed = 0;
@@ -74,13 +58,7 @@ for (const [name, entries, wantParent, wantChildren] of cases) {
     JSON.stringify(gotChildren) === JSON.stringify(Object.fromEntries(Object.entries(wantChildren).sort()));
   if (!ok) failed += 1;
   console.log(
-    (ok ? 'PASS' : 'FAIL') +
-      '  ' +
-      name +
-      '  -> parent [' +
-      gotParent.join(', ') +
-      '] children ' +
-      JSON.stringify(gotChildren),
+    (ok ? 'PASS' : 'FAIL') + '  ' + name + '  -> parent [' + gotParent.join(', ') + '] children ' + JSON.stringify(gotChildren),
   );
 }
 
@@ -97,6 +75,7 @@ const checks = [
   ['child cards append child=<id>', src.includes("' child=' + childId")],
   ['verify step is per-origin', src.includes("verifyStep: childId === '' ? t('send.verifyParent') : t('send.verifyChild')")],
   ['child prompt tells the agent the session ended', src.includes('which has already ended') || src.includes('已经结束的子智能体会话')],
+  ['the prompt still asks for a line of its own at the end', src.includes('end the reply with a line of its own: {marker}') || src.includes('才在回复最后单独写一行：{marker}')],
 ];
 for (const [name, ok] of checks) {
   if (!ok) failed += 1;

@@ -3,7 +3,7 @@
   "version": "1.7.2",
   "type": "module",
   "scripts": {
-    "check": "node tools/check-render.mjs && node tools/check-locale-keys.mjs && node tools/check-error-hints.mjs && node tools/check-repair-commands.mjs && node tools/check-fix-marker.mjs && node tools/check-subagent-prompts.mjs && node tools/check-main-hints.mjs && node tools/check-client-load.mjs",
+    "check": "node tools/build-bundle.mjs --check && node tools/check-render.mjs && node tools/check-triage.mjs && node tools/check-locale-keys.mjs && node tools/check-error-hints.mjs && node tools/check-repair-commands.mjs && node tools/check-fix-marker.mjs && node tools/check-subagent-prompts.mjs && node tools/check-main-hints.mjs && node tools/check-client-load.mjs",
     "audit": "node tools/audit-error-summaries.mjs"
   },
   "engines": {
@@ -22,6 +22,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "src/*.js",
     "tools/*.mjs",
     "README.md"
   ],

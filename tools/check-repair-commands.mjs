@@ -82,6 +82,54 @@ const cases = [
     'cause.port',
     (out) => out.length === 1 && out[0].includes('Get-NetTCPConnection'),
   ],
+  [
+    'a host carrying shell metacharacters hides the whole block',
+    { path: '', raw: "getaddrinfo ENOTFOUND https://api.example.com;calc.exe/x" },
+    'cause.dns',
+    (out) => out.length === 0,
+  ],
+  [
+    'a host with a command substitution hides the block',
+    { path: '', raw: 'https://$(calc).example.com/x ECONNREFUSED' },
+    'cause.refused',
+    (out) => out.length === 0,
+  ],
+  [
+    'a single quote in a Windows path is doubled, not left to close the string',
+    { path: "C:\\proj\\it's\\a.py", raw: "ENOENT: C:\\proj\\it's\\a.py" },
+    'cause.enoent',
+    (out) => out.length === 2 && out[0] === "Test-Path -LiteralPath 'C:\\proj\\it''s\\a.py'",
+  ],
+  [
+    'a single quote in a POSIX path is escaped out of the string',
+    { path: "/srv/it's/a.db", raw: "ENOENT: /srv/it's/a.db" },
+    'cause.enoent',
+    (out) => out.length === 1 && out[0].startsWith("test -e '/srv/it'\\''s/a.db'"),
+  ],
+  [
+    'a path with a control character hides the block',
+    { path: 'C:\\proj\\a\nb.py', raw: 'ENOENT' },
+    'cause.enoent',
+    (out) => out.length === 0,
+  ],
+  [
+    'command lookup never splices an unquoted command name',
+    { path: '', raw: "pwsh: The term 'git-version;calc.exe' is not recognized as a name" },
+    'cause.command',
+    (out) => out.length === 0,
+  ],
+  [
+    'a plain missing command is still looked up, quoted',
+    { path: '', raw: "'ripgrep' is not recognized as an internal or external command" },
+    'cause.command',
+    (out) => out.length === 2 && out.every((line) => line.includes("'ripgrep'")) && !out.join(' ').includes('where.exe'),
+  ],
+  [
+    'a module name that is not a bare dotted identifier hides the block',
+    { path: '', raw: "ModuleNotFoundError: No module named 'pandas;calc'" },
+    'cause.module',
+    (out) => out.length === 0,
+  ],
 ];
 
 let failed = 0;

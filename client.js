@@ -1,11 +1,16 @@
 window.__ModuleLoader__.load({
-  id: '@dsh-local/view-ad2ab3ad-8a5c-4e88-a7bf-ee0bb5b23776',
+  id: '@alb233/dsh-error-monitor',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
     const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React;
 
-    const PACKAGE = '@dsh-local/view-ad2ab3ad-8a5c-4e88-a7bf-ee0bb5b23776';
+    const PACKAGE = '@alb233/dsh-error-monitor';
+    // 1.2.0–1.7.2 were published under the local scaffold's module id and kept
+    // every stored key under it. The old id survives only so the first load of
+    // this version can move that data (watermarks, resolved marks, ledgers,
+    // preferences) to the package's own prefix instead of abandoning it.
+    const LEGACY_PACKAGE = '@dsh-local/view-ad2ab3ad-8a5c-4e88-a7bf-ee0bb5b23776';
     /** View cell id and the key its body registers under. */
     const TAB_TYPE_ID = PACKAGE;
     const SEEN_PREFIX = PACKAGE + '.seen.';
@@ -50,10 +55,10 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
   'panel.notesHint': 'The agent usually retries these on its own, so usually nothing to do; open to read the raw errors.',
   'panel.quietFold': '{n} folded (resolved or self-retried)',
   'panel.childOverflow': '{n} more subagent sessions exist but are not read (cap {max}).',
-  'item.thrashHint': 'The same tool has failed for the same reason {n} times with different arguments — it looks stuck in place. Diagnose first, then change the approach instead of retrying.',
+  'item.thrashHint': 'The same tool has failed for the same reason {n} times with different arguments — it looks stuck in place. Click "Fix it now" so the model reads the original event, then change the approach instead of retrying.',
   'item.childHint': 'Its own errors are folded below ({n}).',
         'banner.new': '{n} new since you last looked',
-        'banner.autoResolved': '{n} card(s) ticked off from the agent\u2019s verified-fix report',
+        'banner.autoResolved': '{n} card(s) marked resolved from the model\u2019s fix report',
         'banner.markRead': 'Mark as read',
         'banner.latest': 'Latest error',
         'filter.all': 'All',
@@ -61,30 +66,28 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'filter.hideResolved': 'Hide resolved',
         'filter.hideResolvedHint': 'Fold cards already marked as resolved; new repeats still alert',
         'filter.autoRules': 'Auto rules',
-        'filter.autoRulesHint': 'Off by default. On: repeats learn a rule and inject a reminder. Off: fix manually with 直接修复.',
+        'filter.autoRulesHint': 'Off by default. On: repeats learn a rule and inject a reminder. Off: fix manually with "Fix it now".',
         'filter.markAll': 'Clear unread',
         'filter.markAllHint': 'Clears the unread badge only; does not mark any error resolved or delete it',
         'docs.toggle': 'How to use this panel',
         'docs.toggleHint': 'what each button does',
         'docs.groupCard': 'On an error card',
   'docs.note.name': 'Folded retries',
-  'docs.note.desc': 'A single-step failure the agent can still recover from is not shown in the list; it waits in a fold at the bottom (one line, opened to full cards) and never raises the new-error banner. Turn errors and three-time loops stay in the list.',
+  'docs.note.desc': 'A single-step failure the agent can still recover from is not shown in the list; it waits in a fold at the bottom (one line, opened to full cards) and never raises the new-error banner. Turn errors, settled subagent failures and three-time loops stay in the list.',
         'docs.groupBar': 'Top bar and filters',
-        'docs.copy.name': 'Copy',
-        'docs.copy.desc': 'Copies this error as plain text, cause and arguments included, for pasting somewhere else.',
+        'docs.copy.name': 'Copy details',
+        'docs.copy.desc': 'Copies this error as plain text: cause, arguments and raw error, for pasting somewhere else. The raw error is capped at 8000 characters, keeping both its start and its end.',
         'docs.resolve.name': 'Mark resolved',
-        'docs.resolve.desc': 'Marks this cause as fixed; every repeat of it follows. Click again to reopen. The mark survives a restart.',
+        'docs.resolve.desc': 'Marks this cause as fixed; every repeat of it follows. Click again to reopen. The mark survives a restart. If the same cause fails again later, it still shows up as new.',
         'docs.disposition.name': 'Handling',
-        'docs.disposition.desc': 'Every card states how it is handled. Rule can prevent it: repeated at least 3 times, a session rule was learned and injected so the agent avoids it. Needs a human: outside rule injection (turn interruption, subagent, or a one-off), a person should look. Self-recovered: the agent already retried successfully.',
+        'docs.disposition.desc': 'Every card states how it is handled. Rule can prevent it: repeated at least 3 times while automatic rule injection is on, so a session rule was learned and injected. Repeated — fix the cause: repeated at least 3 times while that switch is off; nothing was learned or injected. Needs a human: turn interruption, a settled subagent failure, or a one-off outside rule injection. Self-recovered: the agent already retried successfully; these sit in the quiet fold.',
         'docs.fix.name': 'Fix it now',
-        'docs.fix.desc': 'Repair: tells the agent to read the raw event, apply the fix for this cause, then rerun the same call to verify. When it reports that verified fix, the card ticks itself off. Use it when you want the step repaired, not explained.',
+        'docs.fix.desc': 'Repair: queues a prompt asking the agent to read the raw event, apply the fix for this cause, then rerun the same call to verify. If the model reports the rerun succeeded by writing the marker line, the card marks itself resolved. This is the model\u2019s own report, not a check run by the plugin. Use it when you want the step repaired, not explained.',
         'docs.fixcmd.name': 'Repair commands',
         'docs.fixcmd.desc':
-          'Terminal commands for this cause, already filled in from the failure — ready to copy and run. Read-only checks, except when the fix is an install. Nothing is sent to the model.',
+          'Terminal commands for this cause, filled in from the failure when the values are safe to use — paste and run. Read-only checks, except when the fix is an install. Values that are missing or contain shell syntax hide the whole block. Running them yourself spends no model tokens; "Fix it now" also hands the same commands to the agent.',
         'docs.report.name': 'Copy report',
-        'docs.report.desc': 'Turns the current filtered view into a Markdown report on the clipboard, ready to hand to a fresh session.',
-        'docs.search.name': 'Search',
-        'docs.search.desc': 'Keyword search over message, raw error, tool, path, arguments and code. Space-separated words must all match.',
+        'docs.report.desc': 'Turns the current filtered list into a Markdown report on the clipboard, ready to hand to a fresh session.',
         'docs.source.name': 'Source chips',
         'docs.source.desc': 'Narrows the list to one source: turns, tools, commands, subagents, runtime.',
         'docs.unresolved.name': 'Only unresolved',
@@ -121,6 +124,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'item.recover': 'Step failed — you can continue',
         'item.disposition.rule': 'Rule can prevent it',
         'item.disposition.ruleHint': 'Repeated at least 3 times; a session rule was learned and injected so the agent avoids it next time',
+  'item.disposition.repeat': 'Repeated — fix the cause',
+  'item.disposition.repeatHint': 'Repeated at least 3 times. Automatic rule injection is off, so no rule was learned; fix the cause instead of retrying',
         'item.disposition.manual': 'Needs a human',
         'item.disposition.manualHint': 'Outside rule injection (turn interruption, subagent, or a one-off) — inspect or fix it yourself',
         'item.disposition.selfheal': 'Self-recovered',
@@ -168,7 +173,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'next.missing': 'Confirm the URL or resource actually exists',
         'next.traceback': 'Read the last line of the traceback — the exception type and message there are the root cause',
         'next.abort': 'Find what cancelled the request, then start it again',
-        'next.default': 'Use More → Diagnose only so the model reads the original event, instead of guessing at the arguments',
+        'next.default': 'Click "Fix it now" on the card so the model reads the original event and the raw payload, instead of guessing at the arguments',
         'next.loop': 'Stop resending this call — {next}',
         'next.toolname':
           'Do not send it again: this provider cannot produce a usable tool call here — switch model or route for this session',
@@ -197,7 +202,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'next.redirect': 'Request the URL it points at, not the redirector',
         'item.args': 'Call arguments: {args}',
         'item.resolved': 'Resolved',
-        'item.resolvedHint': 'Ticked by you, or by the verified-fix report the agent sends back',
+        'item.resolvedHint': 'Marked by you, or automatically from the model\u2019s fix report',
         'item.resolve': 'Mark resolved',
         'item.unresolve': 'Reopen',
 
@@ -294,8 +299,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'item.sending': 'Sending…',
         'item.sent': 'Sent to the model',
         'item.sendFailed': 'Send failed',
-        'item.expand': 'Show raw error',
-        'item.collapse': 'Hide raw error',
+        'item.expand': 'Show raw error (capped)',
+        'item.collapse': 'Hide raw error (capped)',
         'send.promptFull':
           'I hit an error in this session. Please analyse the cause and propose a fix.\n\nSource: {source}\nTurn: {turn}\nTime: {time}\nCode: {code}\nLikely cause: {cause}\nArguments: {args}\nSession id: {sessionId}{childNote}\nSession event seq: {seq}\nRaw error:\n```\n{raw}\n```\n\nIf the raw text above is still cut off, read the original event with session_event_read(seq={seq}) (add session_id={sessionId} if needed) before concluding.',
         'send.fix':
@@ -335,10 +340,10 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
   'panel.notesHint': '模型一般会自己重试，通常不用管；想看原始报错再展开。',
   'panel.quietFold': '{n} 条折叠记录（已解决或自行重试）',
   'panel.childOverflow': '另有 {n} 个子智能体会话没有读取（上限 {max} 个）。',
-  'item.thrashHint': '同一个工具、同一个原因已经出现 {n} 次，参数却各不相同——像是在原地试。先「只诊断」定位，再换做法，别继续重试。',
+  'item.thrashHint': '同一个工具、同一个原因已经出现 {n} 次，参数却各不相同——像是在原地试。点「直接修复」让模型读原始事件后动手改，换做法，别继续重试。',
   'item.childHint': '它自己的报错收在下方折叠区（{n} 条）。',
         'banner.new': '新报错 {n} 条',
-        'banner.autoResolved': '{n} 张卡片已按模型的修复回报自动标记为已解决',
+        'banner.autoResolved': '{n} 张卡片已按模型的修复回报自动标为已解决',
         'banner.markRead': '标记已读',
         'banner.latest': '最新报错',
         'filter.all': '全部',
@@ -353,22 +358,20 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'docs.toggleHint': '每个按钮干什么',
         'docs.groupCard': '单条报错卡片上',
   'docs.note.name': '折叠的自愈重试',
-  'docs.note.desc': '模型还能自己纠正的单步失败不进列表，只收在底部一个折叠区里（默认一行，展开后是完整卡片），也不计入“新报错”提醒。中断整轮的错误和重复三次以上的循环留在列表里。',
+  'docs.note.desc': '模型还能自己纠正的单步失败不进列表，只收在底部一个折叠区里（默认一行，展开后是完整卡片），也不计入“新报错”提醒。中断整轮的错误、子智能体没跑完的结算失败和重复到第三次的循环留在列表里。',
         'docs.groupBar': '顶栏与筛选',
-        'docs.copy.name': '复制',
-        'docs.copy.desc': '把这条报错的详情文本复制走，含归因与调用参数，方便贴到别处。',
+        'docs.copy.name': '复制详情',
+        'docs.copy.desc': '把这条报错的详情复制走：归因、调用参数和原始错误。原文最多保留 8000 字符，开头和结尾都在。',
         'docs.resolve.name': '标记已解决',
-        'docs.resolve.desc': '给这个根因打上已解决，同根因的重复报错一起标记；再点一次撤销，重启不丢。',
+        'docs.resolve.desc': '给这个根因打上已解决，同根因的重复报错一起标记；再点一次撤销，重启不丢。之后同根因若再次报错，仍会作为新报错提醒。',
         'docs.disposition.name': '处理方式',
-        'docs.disposition.desc': '每张卡片都会标明处理方式。「可注入规则避免」指同一错误重复 3 次以上，已形成规则注入本会话，模型下次会避开；「需人工处理」指不在规则注入范围（轮次中断、子代理或单次偶发），需要人工查看；「模型已自愈」指模型已自行重试成功，无需处理。',
+        'docs.disposition.desc': '每张卡片都会标明处理方式。「可注入规则避免」：自动规则注入开启时同一错误重复 3 次以上，已学习并把规则注入本会话。「重复出错，先修根因」：已重复 3 次以上，但自动规则注入开关关着，没有学习也没有注入规则。「需人工处理」：轮次中断、子智能体没跑完，或不在规则注入范围的单次偶发，需要人工查看。「模型已自愈」：模型已自行重试成功，无需处理，收在底部折叠区。',
         'docs.fix.name': '直接修复',
-        'docs.fix.desc': '修复：要求模型先读原始事件，按这个根因动手改，再原样重跑这一步验证；验证通过它会回报，卡片随即自己标成已解决。要的是修好，不是再分析一遍。',
+        'docs.fix.desc': '修复：往会话里排一条 prompt，让模型先读原始事件，按这个根因动手改，再原样重跑这一步验证；模型在回复末尾写下标记行表示重跑成功，卡片随即自动标为已解决。这是模型的回报，插件不会再自行复验。要的是修好，不是再分析一遍。',
         'docs.fixcmd.name': '修复命令',
-        'docs.fixcmd.desc': '针对这个根因的终端命令，参数已从报错里填好，可直接复制运行；除装依赖外都是只读检查。不消耗模型 token。',
+        'docs.fixcmd.desc': '针对这个根因的终端命令，参数从报错里读出来；读得到的值已按目标 shell 的规则加引号转义，可直接复制运行。缺失的值或含 shell 语法、引号、换行的值会让整块命令隐藏，宁可不给也不给出会被改写的半截命令。除装依赖外都是只读检查。自己复制运行不消耗模型 token；点「直接修复」时同一批命令也会随 prompt 交给模型。',
         'docs.report.name': '复制报告',
-        'docs.report.desc': '把当前筛选结果整理成 Markdown 报告复制到剪贴板，可整段交给新会话。',
-        'docs.search.name': '搜索',
-        'docs.search.desc': '在报错文本、工具名、路径、参数、错误码里查关键词；空格分词表示都要命中。',
+        'docs.report.desc': '把当前筛选后的列表整理成 Markdown 报告复制到剪贴板，可整段交给新会话。',
         'docs.source.name': '来源筛选',
         'docs.source.desc': '只看某一类报错：轮次、工具、命令、子代理、运行时。',
         'docs.unresolved.name': '只看未解决',
@@ -405,6 +408,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'item.recover': '单步失败，会话可继续',
         'item.disposition.rule': '可注入规则避免',
         'item.disposition.ruleHint': '同一错误重复 3 次以上，已形成规则注入本会话，模型下次会避开',
+  'item.disposition.repeat': '重复出错，先修根因',
+  'item.disposition.repeatHint': '同一错误已重复 3 次以上；自动规则注入未开启，没有学习或注入规则，请直接修复根因，别再重试',
         'item.disposition.manual': '需人工处理',
         'item.disposition.manualHint': '不在规则注入范围（轮次中断、子代理，或单次偶发），需要人工查看或处理',
         'item.disposition.selfheal': '模型已自愈',
@@ -452,7 +457,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'next.missing': '确认这个地址或资源确实存在',
         'next.traceback': '读 traceback 最后一行，那里的异常类型和消息通常就是根因',
         'next.abort': '查清是谁取消了请求，再重新发起',
-        'next.default': '从「更多」里点「只诊断」，让模型读原始事件后给定位；别在参数上瞎试',
+        'next.default': '点卡片上的「直接修复」，让模型读原始事件和原文后动手修；别在参数上瞎试',
         'next.loop': '先别重发这次调用——{next}',
         'next.toolname': '别重发：是这个 provider 生不出可用的工具调用，本会话换模型或换路由',
         'next.malformed': '把同一次调用原样重发一次；再失败就换模型或路由——这个 provider 一直吐出解析不了的参数',
@@ -479,7 +484,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'next.redirect': '直接请求它指向的 URL，不要请求跳转入口',
         'item.args': '调用参数：{args}',
         'item.resolved': '已解决',
-        'item.resolvedHint': '你点的，或模型验证通过后回报时自动标的',
+        'item.resolvedHint': '你点的，或模型回报修复完成时自动标的',
         'item.resolve': '标记已解决',
         'item.unresolve': '重新打开',
 
@@ -576,8 +581,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'item.sending': '发送中…',
         'item.sent': '已发送给模型',
         'item.sendFailed': '发送失败',
-        'item.expand': '展开原始错误',
-        'item.collapse': '收起原始错误',
+        'item.expand': '展开原始错误（已截断）',
+        'item.collapse': '收起原始错误（已截断）',
         'send.promptFull':
           '我在本会话遇到一次报错，请帮我分析原因并给出处理方案。\n\n来源：{source}\n轮次：{turn}\n时间：{time}\n错误码：{code}\n初步归因：{cause}\n调用参数：{args}\n会话 ID：{sessionId}{childNote}\n会话事件 seq：{seq}\n原始错误：\n```\n{raw}\n```\n\n若上面的原文仍被截断，先用 session_event_read(seq={seq})（必要时加 session_id={sessionId}）读出原始事件再下结论。',
         'send.fix':
@@ -783,6 +788,35 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         window.localStorage.setItem(SEEN_INDEX_KEY, JSON.stringify(order));
       } catch {
         /* storage unavailable: nothing to prune */
+      }
+    }
+
+    /**
+     * Moves keys written under the scaffold id to the package's own prefix. It
+     * runs once per load, before any component reads storage: a value already
+     * under the new prefix wins, and a legacy key is removed only after its
+     * value is safely stored under the new one. Best-effort — a storage that
+     * cannot be enumerated just skips the move.
+     */
+    function migrateLegacyStorage() {
+      try {
+        const storage = window.localStorage;
+        if (storage === undefined || storage === null || typeof storage.key !== 'function') return;
+        const legacyPrefix = LEGACY_PACKAGE + '.';
+        const keys = [];
+        for (let i = 0; i < storage.length; i += 1) {
+          const key = storage.key(i);
+          if (typeof key === 'string' && key.startsWith(legacyPrefix)) keys.push(key);
+        }
+        for (const key of keys) {
+          const target = PACKAGE + key.slice(LEGACY_PACKAGE.length);
+          const value = storage.getItem(key);
+          if (value === null) continue;
+          if (storage.getItem(target) === null) storage.setItem(target, value);
+          storage.removeItem(key);
+        }
+      } catch {
+        /* storage unavailable or read-only: nothing to migrate */
       }
     }
 
@@ -1034,39 +1068,6 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         list = mergeRuntimeNotice(list, key, state.at, state.seq);
       }
       return sortRecords(list);
-    }
-
-    /**
-     * The Session on screen, read synchronously for non-React callers such as the
-     * View tab's label thunk.
-     */
-    function onScreenSessionId(ctx) {
-      const sidebarRight = safeService(ctx, 'sidebarRight');
-      try {
-        const mounted = sidebarRight !== undefined && sidebarRight !== null ? sidebarRight.mounted : undefined;
-        const value = mounted !== undefined && mounted !== null && typeof mounted.getSnapshot === 'function'
-          ? mounted.getSnapshot()
-          : undefined;
-        return typeof value === 'string' && value !== '' ? value : undefined;
-      } catch {
-        return undefined;
-      }
-    }
-
-    /** How many failures this Session has that the user has not looked at yet. */
-    function unreadNow(ctx, sessionId) {
-      const sessions = safeService(ctx, 'sessions');
-      const session = sessionOf(sessions, sessionId);
-      if (session === undefined) return 0;
-      try {
-        const entries = session.eventSource !== undefined ? session.eventSource.getSnapshot() : undefined;
-        const snapshot = typeof session.getSnapshot === 'function' ? session.getSnapshot() : undefined;
-        const records = collectRecords(entries, snapshot);
-        const seen = readNumber(SEEN_PREFIX + String(sessionId));
-        return seen === null ? 0 : records.filter((record) => record.seq > seen).length;
-      } catch {
-        return 0;
-      }
     }
 
     /**
@@ -1368,52 +1369,25 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 
     /* ------------------------------------------------------- sidebar badge */
 
-    /** Folded per snapshot object: the badge re-renders far more often than events arrive. */
-    const BADGE_SCAN = new WeakMap();
-
     /**
-     * The failure signatures only. This is the fold without messages, raw payloads
-     * or cause attribution, because the sidebar needs a count and nothing else.
-     * Failures the agent recovers from on its own are left out unless they repeat
-     * into a loop, so a session row lights up when something actually stopped.
+     * Whether a failure group arrived after the reader's own watermark. A child
+     * card is new when its own child watermark is behind it, not when the
+     * parent's watermark is: the two sequence spaces never compare.
      */
-    function badgeScan(snapshot) {
-      if (!isRecord(snapshot)) return { seqs: [], texts: [], top: 0 };
-      const cached = BADGE_SCAN.get(snapshot);
-      if (cached !== undefined) return cached;
-      const entries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
-      const items = [];
-      const texts = [];
-      let top = 0;
-      for (const entry of entries) {
-        const event = durableEvent(entry);
-        if (event === undefined) continue;
-        const failure = failureSignature(event);
-        if (failure === undefined) continue;
-        items.push(failure);
-        texts.push(failure.text);
-        if (failure.seq > top) top = failure.seq;
+    function freshGroupIn(group, seen, seenChildren) {
+      if (group.fromChild) {
+        const mark = seenChildren[group.childId];
+        return typeof mark === 'number' && Number.isFinite(group.seq) && group.seq > mark;
       }
-      const counts = new Map();
-      for (const item of items) {
-        const key = item.source + '\u0000' + item.text;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
-      }
-      const seqs = [];
-      for (const item of items) {
-        const repeated = counts.get(item.source + '\u0000' + item.text) >= LOOP_MIN_COUNT;
-        if (item.source === 'turn' || item.source === 'subagent' || repeated) {
-          seqs.push(item.seq);
-        }
-      }
-      const result = { seqs, texts, top };
-      BADGE_SCAN.set(snapshot, result);
-      return result;
+      return seen !== null && watermarkOf(group) > seen;
     }
 
     /**
-     * The sidebar's unread count for one Session. It keeps the runtime notice and
-     * the first-sight seed of useErrorFeed, but never builds a card.
+     * The sidebar's unread count for one Session. It folds the same records as
+     * the panel (collectRecords, runtime notice included) and runs the same
+     * triageGroups(), so the row triangle and the panel banner always agree on
+     * what needs attention. Child-internal failures are not read here — the row
+     * does no RPC; a settled subagent is visible through its parent notice.
      */
     function useRowUnread(ctx, sessionId) {
       const sessions = safeService(ctx, 'sessions');
@@ -1421,26 +1395,18 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       const entriesSnapshot = useStoreValue(session !== undefined ? session.eventSource : undefined);
       const sessionSnapshot = useStoreValue(session !== undefined ? session : undefined);
       const seen = useSeenValue(SEEN_PREFIX + String(sessionId));
-      const scan = useMemo(() => badgeScan(entriesSnapshot), [entriesSnapshot]);
-      const parentTop = scan.top;
-      const notice =
-        isRecord(sessionSnapshot) && typeof sessionSnapshot.lastAgentError === 'string'
-          ? sessionSnapshot.lastAgentError.trim()
-          : '';
-      let noticeSeq = 0;
-      if (notice !== '') {
-        const known = scan.texts.some((text) => text !== '' && (text.indexOf(notice) !== -1 || notice.indexOf(text) !== -1));
-        if (!known) {
-          let state = noticeStates.get(notice);
-          if (state === undefined) {
-            if (noticeStates.size >= 100) noticeStates.delete(noticeStates.keys().next().value);
-            state = { at: Date.now(), seq: parentTop + 0.5 };
-            noticeStates.set(notice, state);
-          }
-          noticeSeq = state.seq;
+      const resolvedRaw = useStoreString(RESOLVED_PREFIX + String(sessionId));
+      const resolvedMap = useMemo(() => {
+        if (resolvedRaw === null) return {};
+        try {
+          const parsed = JSON.parse(resolvedRaw);
+          return isRecord(parsed) ? parsed : {};
+        } catch {
+          return {};
         }
-      }
-      const topSeq = Math.max(parentTop, noticeSeq);
+      }, [resolvedRaw]);
+      const records = useMemo(() => collectRecords(entriesSnapshot, sessionSnapshot), [entriesSnapshot, sessionSnapshot]);
+      const topSeq = records.length === 0 ? 0 : records[0].seq;
 
       // The same seed as the panel: installing the plugin must not light up every
       // failure a session ever recorded.
@@ -1448,11 +1414,21 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         if (seen === null) writeNumber(SEEN_PREFIX + String(sessionId), topSeq);
       }, [seen, sessionId, topSeq]);
 
+      const attention = useMemo(() => {
+        const groups = groupRecords(sortRecords(records));
+        const result = triageGroups(groups, {
+          keyOf: groupKey,
+          isResolved: (key) => resolvedMap[key] !== undefined,
+          freshCountOf: (group) => {
+            const count = typeof group.count === 'number' ? group.count : 1;
+            return freshGroupIn(group, seen, {}) ? count : 0;
+          },
+        });
+        return result.attentionNew;
+      }, [records, resolvedMap, seen]);
+
       if (seen === null) return 0;
-      let count = 0;
-      for (const seq of scan.seqs) if (seq > seen) count += 1;
-      if (noticeSeq > seen) count += 1;
-      return count;
+      return attention;
     }
 
     /* ------------------------------------------------------------------ fold */
@@ -1873,7 +1849,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       ],
       'cause.notdir': ["Get-Item -LiteralPath '{path}' | Select-Object FullName,PSIsContainer"],
       'cause.module': ['python -m pip install {module}'],
-      'cause.command': ["Get-Command '{command}' -ErrorAction SilentlyContinue | Select-Object Name,Source", 'where.exe {command}'],
+      'cause.command': ["Get-Command '{command}' -ErrorAction SilentlyContinue | Select-Object Name,Source", "Get-Command '{command}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source"],
       'cause.nospace': [
         "Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}",
       ],
@@ -1900,7 +1876,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       'cause.enoent': ["test -e '{path}' && ls -ld '{path}' || ls -la '{dir}' | head -20"],
       'cause.notdir': ["ls -ld '{path}'"],
       'cause.module': ['python -m pip install {module}'],
-      'cause.command': ['command -v {command} || type -a {command}'],
+      'cause.command': ["command -v '{command}' || type -a '{command}'"],
       'cause.nospace': ['df -h .'],
       'cause.nogit': ['git rev-parse --show-toplevel', 'ls -la | head -20'],
       'cause.eresolve': ['pnpm install --no-strict-peer-dependencies'],
@@ -1919,9 +1895,28 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     }
 
     /**
+     * Values spliced into a command without quotes must be exactly the thing
+     * they claim to be. Error text echoes whatever a server, file name or URL
+     * carried, so a "host" with a semicolon or a command name starting with a
+     * dash is unreadable, not runnable: the whole block is hidden instead.
+     */
+    const REPAIR_UNQUOTED = {
+      host: /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/,
+      port: /^\d{2,5}$/,
+      module: /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/,
+      command: /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/,
+    };
+
+    function readableValue(value, pattern) {
+      return typeof value === 'string' && pattern.test(value) ? value : '';
+    }
+
+    /**
      * The values a repair command needs, read from the failure itself. The call
      * arguments are the best source for a path — that is the exact string the
      * call was made with — and the raw body is the fallback for everything else.
+     * Quoted values have their quote character escaped for the target shell;
+     * a value with a control character is rejected outright.
      */
     function repairValues(record, raw) {
       const argPath =
@@ -1940,24 +1935,54 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           : path.replace(/[\\/][^\\/]*$/, '') || path;
       const url = firstMatch(raw, /(https?:\/\/[^\s'"`)\]<>]+)/);
       const hostFromUrl = firstMatch(url, /^https?:\/\/([^\/:?#]+)/);
-      const host =
+      const host = readableValue(
         hostFromUrl !== ''
           ? hostFromUrl
-          : firstMatch(raw, /(?:getaddrinfo|resolve host|hostname|Name or service not known)[^\n]*?([a-z0-9][a-z0-9.-]*\.[a-z]{2,})/i);
-      const port =
-        firstMatch(raw, /:(\d{2,5})(?![\d])/) ||
-        firstMatch(raw, /\bport\s+(\d{2,5})(?![\d])/i);
-      const moduleName =
-        firstMatch(raw, /No module named '?([\w.]+)'?/) ||
-        firstMatch(raw, /(?:Cannot find module|ERR_MODULE_NOT_FOUND)[^\n'"]*['"]([^'"]+)['"]/);
-      const command =
-        firstMatch(raw, /([\w.-]+)[^\n]{0,40}(?:is not recognized as|不是内部或外部命令)/i) ||
-        firstMatch(raw, /(?:command not found|找不到)[:\s]*([\w.-]+)/i);
+          : firstMatch(raw, /(?:getaddrinfo|resolve host|hostname|Name or service not known)[^\n]*?([a-z0-9][a-z0-9.-]*\.[a-z]{2,})/i),
+        REPAIR_UNQUOTED.host,
+      );
+      const port = readableValue(
+        firstMatch(raw, /:(\d{2,5})(?![\d])/) || firstMatch(raw, /\bport\s+(\d{2,5})(?![\d])/i),
+        REPAIR_UNQUOTED.port,
+      );
+      const moduleName = readableValue(
+        firstMatch(raw, /No module named ['"]([^'"]+)['"]/) ||
+          firstMatch(raw, /No module named ([\w.]+)/) ||
+          firstMatch(raw, /(?:Cannot find module|ERR_MODULE_NOT_FOUND)[^\n'"]*['"]([^'"]+)['"]/),
+        REPAIR_UNQUOTED.module,
+      );
+      // The whole token between its quotes is the candidate, never the word in
+      // front of it: `pwsh: The term 'x;calc' is not recognized` names `x;calc`,
+      // and that token must be rejected rather than shortened to something that
+      // looks harmless.
+      const command = readableValue(
+        firstMatch(raw, /['"`]([^'"`\n]+)['"`] (?:is not recognized as|不是内部或外部命令)/i) ||
+          firstMatch(raw, /([\w.-]+) 不是内部或外部命令/) ||
+          firstMatch(raw, /([\w.-]+): command not found/i) ||
+          firstMatch(raw, /(?:command not found|找不到)[:\s]*([\w.-]+)/i) ||
+          firstMatch(raw, /(?:^|:\s)([\w.-]+): not found\b/),
+        REPAIR_UNQUOTED.command,
+      );
       const unixPath = path.charAt(0) === '/';
       const windowsPath = /^[A-Za-z]:[\\/]/.test(path);
       const unixText = /\bash:|\/bin\/sh\b|\bsh: \d+:/i.test(raw) || /command not found/i.test(raw);
       const platform = windowsPath || (!unixPath && !unixText) ? 'ps' : 'posix';
-      return { path, dir, url, host, port, module: moduleName, command, platform };
+      // PowerShell closes a literal quote by doubling it; a POSIX shell closes
+      // the string, escapes the quote and reopens it.
+      const quoted = (value) => {
+        if (value === '' || /[\u0000-\u001f]/.test(value)) return '';
+        return platform === 'ps' ? value.replace(/'/g, "''") : value.replace(/'/g, "'\\''");
+      };
+      return {
+        path: quoted(path),
+        dir: quoted(dir),
+        url: quoted(url),
+        host,
+        port,
+        module: moduleName,
+        command,
+        platform,
+      };
     }
 
     /**
@@ -2189,49 +2214,97 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       return undefined;
     }
 
+    /* --- inlined from src/markers.js (generated by tools/build-bundle.mjs; edit the source module) --- */
     /**
-     * The repair handshake: after a "Fix it now" run, the agent appends a marker
-     * line naming the seq it fixed. Reading it back is what closes the loop — the
-     * card is ticked off without the user clicking anything, and a fix that was
-     * never verified never emits the line, so nothing is marked by accident.
+     * The repair handshake: the marker line the agent is asked to end its reply
+     * with, and the scan that turns it into a resolved mark.
+     *
+     * The scan is deliberately conservative. It trusts only a final answer (an
+     * assistant message that makes no tool calls), ignores fenced code blocks, and
+     * accepts only standalone marker lines that form the trailing block of the
+     * visible reply. A model explaining the protocol, quoting it, or claiming
+     * success before it has finished verifying therefore cannot tick a card off.
+     * What the marker proves is the model's report; the plugin does not re-run the
+     * verification itself.
      */
-    const FIXED_MARKER = /ERROR-MONITOR-FIXED\s+seq=(\d+)(?:\s+child=([A-Za-z0-9_.:-]+))?/g;
 
-    /**
-     * The seqs the agent reported as verified-fixed in its own messages. A child
-     * card must name its child: child sequences restart at 1, so "seq=12" alone
-     * would also tick off an unrelated parent failure with the same number.
-     */
+    /** The seqs the agent reported as fixed. Child sequences restart at 1, so a child card must name its child. */
+    const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?$/;
+
+    function isPlainRecord(value) {
+      return typeof value === 'object' && value !== null && !Array.isArray(value);
+    }
+
+    function durableEventOf(entry) {
+      if (!isPlainRecord(entry) || !isPlainRecord(entry.event)) return undefined;
+      if (entry.type !== 'event' && entry.type !== 'durable') return undefined;
+      return entry.event;
+    }
+
+    /** Drops fenced code blocks; an unclosed fence hides everything after it. */
+    function withoutFences(text) {
+      const lines = text.split(/\r?\n/);
+      const kept = [];
+      let fenced = false;
+      for (const line of lines) {
+        if (/^\s*(```|~~~)/.test(line)) {
+          fenced = !fenced;
+          continue;
+        }
+        if (!fenced) kept.push(line);
+      }
+      return kept;
+    }
+
+    /** Marker seqs in the trailing block of standalone marker lines, or [] when the reply ends with anything else. */
+    function trailingMarkers(text) {
+      const lines = withoutFences(text);
+      const found = [];
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i].trim();
+        if (line === '') continue;
+        const match = FIXED_MARKER.exec(line);
+        if (match === null) break;
+        const seq = Number(match[1]);
+        if (Number.isFinite(seq)) found.push({ seq, child: typeof match[2] === 'string' ? match[2] : '' });
+      }
+      return found;
+    }
+
     function fixedSeqsIn(entries) {
       const parent = new Set();
       const children = new Map();
       if (!Array.isArray(entries)) return { parent, children };
+      // Only the newest assistant message is the final answer. A marker written
+      // earlier, before the agent went on calling tools, is not a final report.
+      let finalText = '';
       for (const entry of entries) {
-        const event = durableEvent(entry);
+        const event = durableEventOf(entry);
         if (event === undefined || event.type !== 'assistant/message') continue;
-        const data = isRecord(event.data) ? event.data : {};
-        const message = isRecord(data.message) ? data.message : undefined;
+        const data = isPlainRecord(event.data) ? event.data : {};
+        const message = isPlainRecord(data.message) ? data.message : undefined;
         const content = message !== undefined && Array.isArray(message.content) ? message.content : [];
-        let text = '';
-        for (const part of content) {
-          if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') text += part.text + '\n';
+        // A message that still calls tools is not the final answer.
+        if (content.some((part) => isPlainRecord(part) && (part.type === 'tool-call' || part.type === 'tool_use'))) continue;
+        const text = content
+          .filter((part) => isPlainRecord(part) && part.type === 'text' && typeof part.text === 'string')
+          .map((part) => part.text)
+          .join('\n');
+        if (text !== '') finalText = text;
+      }
+      if (finalText === '') return { parent, children };
+      for (const marker of trailingMarkers(finalText)) {
+        if (marker.child === '') {
+          parent.add(marker.seq);
+          continue;
         }
-        if (text === '') continue;
-        for (const match of text.matchAll(FIXED_MARKER)) {
-          const seq = Number(match[1]);
-          if (!Number.isFinite(seq)) continue;
-          const child = typeof match[2] === 'string' ? match[2] : '';
-          if (child === '') {
-            parent.add(seq);
-            continue;
-          }
-          const bucket = children.get(child) ?? new Set();
-          bucket.add(seq);
-          children.set(child, bucket);
-        }
+        const bucket = children.get(marker.child) ?? new Set();
+        bucket.add(marker.seq);
+        children.set(marker.child, bucket);
       }
       return { parent, children };
     }
+    /* --- end inlined from src/markers.js --- */
 
     /**
      * Every failure this session recorded, read from its durable events:
@@ -2432,6 +2505,14 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       return records.concat([runtimeRecord]);
     }
 
+    /* --- inlined from src/groups.js (generated by tools/build-bundle.mjs; edit the source module) --- */
+    /**
+     * Pure grouping primitives: how one failure record becomes a stable group key
+     * and how records collapse into newest-first groups. No React, DOM, storage or
+     * timers — tools/build-bundle.mjs inlines this module into client.js, and the
+     * checks import it directly as an ES module.
+     */
+
     /**
      * A failure's position in the parent's ordering. A child generation keeps its
      * own seq space, so its slot in this session is the orderSeq the merge gave it;
@@ -2450,65 +2531,82 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     }
 
     /**
-     * Failures that repeat verbatim are one problem, not many. A tool failing on
-     * every step would otherwise bury everything else, so the card keeps the
-     * newest copy and counts the rest.
+     * Binds grouping to the bundle's cause attribution. `causeKeyOf` is only
+     * consulted for records that were not attributed during the fold; everything
+     * the fold produced already carries its own `cause`.
      */
-    /**
-     * A cause already attributed during the fold is reused instead of re-running
-     * the whole signature table on every render, filter and export.
-     */
-    function ownedCause(record) {
-      if (record !== null && typeof record === 'object' && Object.prototype.hasOwnProperty.call(record, 'cause')) {
-        return record.cause;
+    function createGrouping(causeKeyOf) {
+      /**
+       * A cause already attributed during the fold is reused instead of re-running
+       * the whole signature table on every render, filter and export.
+       */
+      function ownedCause(record) {
+        if (record !== null && typeof record === 'object' && Object.prototype.hasOwnProperty.call(record, 'cause')) {
+          return record.cause;
+        }
+        return typeof causeKeyOf === 'function' ? causeKeyOf(record) : null;
       }
-      return causeKeyOf(record);
-    }
 
-    function groupKey(record) {
-      // Child records carry their own sequence space; prefixing the key keeps two
-      // children with the same failure from collapsing into one group. Parent keys
-      // stay byte-for-byte identical so saved resolved marks keep working.
-      const child = record.childId === undefined || record.childId === '' ? '' : String(record.childId) + String.fromCharCode(1);
-      const cause = ownedCause(record);
-      if (cause !== null) {
+      function groupKey(record) {
+        // Child records carry their own sequence space; prefixing the key keeps two
+        // children with the same failure from collapsing into one group. Parent keys
+        // stay byte-for-byte identical so saved resolved marks keep working.
+        const child = record.childId === undefined || record.childId === '' ? '' : String(record.childId) + String.fromCharCode(1);
+        const cause = ownedCause(record);
+        if (cause !== null) {
+          return child + [
+            record.source,
+            cause,
+            record.tool === null ? '' : String(record.tool),
+            record.path === null ? '' : String(record.path),
+          ].join(String.fromCharCode(1));
+        }
         return child + [
           record.source,
-          cause,
+          record.code === null ? '' : String(record.code),
           record.tool === null ? '' : String(record.tool),
           record.path === null ? '' : String(record.path),
+          record.message,
         ].join(String.fromCharCode(1));
       }
-      return child + [
-        record.source,
-        record.code === null ? '' : String(record.code),
-        record.tool === null ? '' : String(record.tool),
-        record.path === null ? '' : String(record.path),
-        record.message,
-      ].join(String.fromCharCode(1));
-    }
 
-    function groupRecords(records) {
-      const groups = new Map();
-      const grouped = [];
-      for (const record of records) {
-        const key = groupKey(record);
-        const existing = groups.get(key);
-        if (existing === undefined) {
-          const copy = Object.assign({}, record, { count: 1, seqs: [record.seq], firstAt: record.at });
-          groups.set(key, copy);
-          grouped.push(copy);
-          continue;
+      function groupRecords(records) {
+        const groups = new Map();
+        const grouped = [];
+        for (const record of records) {
+          const key = groupKey(record);
+          const existing = groups.get(key);
+          if (existing === undefined) {
+            const copy = Object.assign({}, record, { count: 1, seqs: [record.seq], firstAt: record.at });
+            groups.set(key, copy);
+            grouped.push(copy);
+            continue;
+          }
+          // The input is newest first, so the first copy already holds the newest
+          // slot (a parent's seq, a child's orderSeq). A merge must never move it.
+          existing.count += 1;
+          existing.seqs.push(record.seq);
+          // Records arrive newest first, so the last merge carries the oldest time.
+          if (typeof record.at === 'number') existing.firstAt = record.at;
         }
-        // The input is newest first, so the first copy already holds the newest
-        // slot (a parent's seq, a child's orderSeq). A merge must never move it.
-        existing.count += 1;
-        existing.seqs.push(record.seq);
-        // Records arrive newest first, so the last merge carries the oldest time.
-        if (typeof record.at === 'number') existing.firstAt = record.at;
+        return grouped;
       }
-      return grouped;
+
+      return { ownedCause, groupKey, groupRecords };
     }
+    /* --- end inlined from src/groups.js --- */
+    const { ownedCause, groupKey, groupRecords } = createGrouping(causeKeyOf);
+
+    /* --- inlined from src/triage.js (generated by tools/build-bundle.mjs; edit the source module) --- */
+    /**
+     * Pure triage: which grouped failures need attention, which are history, and
+     * which form a thrashing loop. The result is a property of the data only —
+     * callers filter the annotated entries afterwards, so a source chip or
+     * "unread only" can never move a card between the main list and the quiet fold.
+     *
+     * No React, DOM, storage or timers; inlined into client.js by
+     * tools/build-bundle.mjs and imported directly by the checks.
+     */
 
     /**
      * How many identical failures turn an incident into a loop. Three is the
@@ -2530,6 +2628,71 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       const cause = typeof group.cause === 'string' ? group.cause : '';
       return tool === '' || cause === '' ? '' : tool + String.fromCharCode(0) + cause;
     }
+
+    /**
+     * @param {Array<object>} groups newest-first failure groups (already merged by root cause)
+     * @param {object} options
+     * @param {(group: object) => string} options.keyOf stable group key (resolved marks hang off it)
+     * @param {(key: string) => boolean} options.isResolved whether the user/model already resolved that key
+     * @param {(group: object) => number} options.freshCountOf how many occurrences in the group arrived after the reader's watermark
+     * @returns {{
+     *   thrashCounts: Map<string, number>,
+     *   thrashOf: (group: object) => number,
+     *   entries: Array<{group: object, key: string, resolved: boolean, note: boolean, thrashCount: number, fresh: number}>,
+     *   attentionNew: number,
+     * }}
+     */
+    function triageGroups(groups, options) {
+      const list = Array.isArray(groups) ? groups : [];
+      const keyOf = options.keyOf;
+      const isResolved = options.isResolved;
+      const freshCountOf = options.freshCountOf;
+
+      // Counted over every unresolved group, never over a filtered view. A resolved
+      // group is history; it neither joins nor breaks a loop count.
+      const thrashCounts = new Map();
+      for (const group of list) {
+        if (group.source === 'turn' || group.source === 'subagent') continue;
+        if (isResolved(keyOf(group))) continue;
+        const key = thrashKeyOf(group);
+        if (key === '') continue;
+        thrashCounts.set(key, (thrashCounts.get(key) ?? 0) + 1);
+      }
+      const thrashOf = (group) => {
+        const key = thrashKeyOf(group);
+        return key === '' ? 0 : (thrashCounts.get(key) ?? 0);
+      };
+
+      const entries = list.map((group) => {
+        const key = keyOf(group);
+        const resolved = isResolved(key);
+        const count = typeof group.count === 'number' ? group.count : 1;
+        // A resolved group is history: it reports no thrash count of its own.
+        const thrashCount = resolved ? 0 : thrashOf(group);
+        // A failure the agent recovered from on its own is history, not a task.
+        // Turn errors, settled subagents and proven loops stay in the main list.
+        const note =
+          !resolved &&
+          group.source !== 'turn' &&
+          group.source !== 'subagent' &&
+          count < LOOP_MIN_COUNT &&
+          thrashCount < THRASH_MIN_COUNT;
+        const fresh = typeof freshCountOf === 'function' ? Number(freshCountOf(group)) || 0 : 0;
+        return { group, key, resolved, note, thrashCount, fresh };
+      });
+
+      // "3 new" reads as three failures. Only actionable entries count: a
+      // self-recovered note never raises the banner, while a resolved root cause
+      // with fresh occurrences does — the mark must not swallow new evidence.
+      let attentionNew = 0;
+      for (const entry of entries) {
+        if (entry.note) continue;
+        if (entry.fresh > 0) attentionNew += entry.fresh;
+      }
+
+      return { thrashCounts, thrashOf, entries, attentionNew };
+    }
+    /* --- end inlined from src/triage.js --- */
 
     function pad(value) {
       return String(value).padStart(2, '0');
@@ -2632,6 +2795,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 .emx-badgeNote { color: var(--dsw-alias-label-secondary); border-style: dashed; }
 .emx-disp { font-weight: 600; }
 .emx-dispRule { border-color: var(--dsw-alias-state-success-primary); color: var(--dsw-alias-state-success-primary); }
+.emx-dispRepeat { border-color: var(--dsw-alias-state-warning-primary, #c27c0e); color: var(--dsw-alias-state-warning-primary, #c27c0e); }
 .emx-dispManual { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
 .emx-dispSelfheal { color: var(--dsw-alias-label-tertiary); border-style: dashed; }
 .emx-noteFold { margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l2); display: flex; flex-direction: column; gap: 6px; }
@@ -2695,10 +2859,11 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     /* ------------------------------------------------------------- components */
 
     function mount(ctx) {
+      migrateLegacyStorage();
       const slots = ctx.slots;
 
       function ErrorItem(props) {
-        const { record, t, locale, isNew, session, onHandled, sessionId, resolved, onResolve, onUnresolve, note, childFailures, thrashCount } = props;
+        const { record, t, locale, isNew, session, onHandled, sessionId, resolved, onResolve, onUnresolve, note, childFailures, thrashCount, autoRules } = props;
         const sessionRef =
           typeof record.childId === 'string' && record.childId !== ''
             ? record.childId
@@ -2749,15 +2914,17 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         // so, and the advice stops offering the same call again.
         const loop = repeats && record.count >= LOOP_MIN_COUNT;
         // How this failure is handled, kept in sync with the rule-learning
-        // effect and the note-group split so the badge never promises
-        // something the panel does not actually do.
+        // effect and the triage split so the badge never promises something the
+        // panel does not actually do. A repeat only becomes "rule" while the
+        // automatic rule switch is on; with it off nothing is learned or
+        // injected, so the badge says the failure is repeated instead.
         const canRule =
           record.fromChild !== true &&
           record.source !== 'turn' &&
           record.source !== 'subagent' &&
           ((typeof record.count === 'number' && record.count >= LOOP_MIN_COUNT) ||
             (typeof thrashCount === 'number' && thrashCount >= THRASH_MIN_COUNT));
-        const disposition = resolved ? '' : note ? 'selfheal' : canRule ? 'rule' : 'manual';
+        const disposition = resolved ? '' : note ? 'selfheal' : canRule ? (autoRules === true ? 'rule' : 'repeat') : 'manual';
 
         // A provider can reject a request before emitting anything, so no usage is
         // recorded for it; the previous completed request's size is the closest clue.
@@ -2942,6 +3109,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
             h('span', { className: 'emx-badge' + (note ? ' emx-badgeNote' : ' emx-badgeError') }, note ? t('item.noteBadge') : label),
             disposition === 'rule'
               ? h('span', { className: 'emx-badge emx-disp emx-dispRule', title: t('item.disposition.ruleHint') }, t('item.disposition.rule'))
+              : disposition === 'repeat'
+                ? h('span', { className: 'emx-badge emx-disp emx-dispRepeat', title: t('item.disposition.repeatHint') }, t('item.disposition.repeat'))
               : disposition === 'manual'
                 ? h('span', { className: 'emx-badge emx-disp emx-dispManual', title: t('item.disposition.manualHint') }, t('item.disposition.manual'))
                 : disposition === 'selfheal'
@@ -3063,7 +3232,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       function DocsBody(props) {
         const t = props.t;
         const cardKeys = ['disposition', 'note', 'fix', 'copy', 'resolve', 'fixcmd'];
-        const barKeys = ['report', 'search', 'source', 'unresolved', 'unread', 'markAll', 'loadOlder'];
+        const barKeys = ['report', 'source', 'unresolved', 'unread', 'markAll', 'loadOlder'];
         const row = (section, key) =>
           h(
             'div',
@@ -3179,18 +3348,12 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           if (changed) writeAutoFix(sessionId, ledger);
           if (ticked > 0) setAutoTicked((value) => value + ticked);
         }, [fixedSeqs, records, childRecords, resolvedMap, sessionId, markReadThrough]);
-        // A child card is new when its own child watermark is behind it, not when
-        // the parent's watermark is: the two sequence spaces never compare.
-        const freshGroup = useCallback(
-          (group) => {
-            if (group.fromChild) {
-              const mark = seenChildren[group.childId];
-              return typeof mark === 'number' && Number.isFinite(group.seq) && group.seq > mark;
-            }
-            return seen !== null && watermarkOf(group) > seen;
-          },
-          [seen, seenChildren],
-        );
+        const freshGroup = useCallback((group) => freshGroupIn(group, seen, seenChildren), [seen, seenChildren]);
+        /** How many occurrences of a group arrived after the reader's watermark. */
+        const freshCountOf = useCallback((group) => {
+          const count = typeof group.count === 'number' ? group.count : 1;
+          return freshGroup(group) ? count : 0;
+        }, [freshGroup]);
         const onResolve = useCallback(
           (key, seq) => {
             markResolved(sessionId, key, Date.now());
@@ -3201,51 +3364,52 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         );
         const onUnresolve = useCallback((key) => unmarkResolved(sessionId, key), [sessionId]);
         const freshRecord = useCallback((record) => freshGroup(record), [freshGroup]);
-        const visible = useMemo(
+        // Classification is a property of the data, not of the view: triage runs
+        // over every group once, and the source / unread / hide-resolved filters
+        // only choose which annotated entries to render.
+        const triage = useMemo(
           () =>
-            grouped.filter((group) => {
-              if (sourceFilter !== 'all' && group.source !== sourceFilter) return false;
-              if (unreadOnly && !freshGroup(group)) return false;
-              return true;
+            triageGroups(grouped, {
+              keyOf: groupKey,
+              isResolved: (key) => resolvedMap[key] !== undefined,
+              freshCountOf,
             }),
-          [grouped, sourceFilter, unreadOnly, freshGroup, hideResolved, resolvedMap],
+          [grouped, resolvedMap, freshCountOf],
+        );
+        const thrashOf = useCallback(
+          (group) => {
+            const key = thrashKeyOf(group);
+            return key === '' ? 0 : (triage.thrashCounts.get(key) ?? 0);
+          },
+          [triage],
         );
         // A failure the agent recovered from on its own is history, not a task:
         // it lives in a fold at the bottom of the list and never raises the banner.
         // Only a killed turn or a proven loop is allowed to ask for attention.
         const [quietOpen, setQuietOpen] = useState(false);
         // Auto-ticking is silent otherwise: a card can vanish while the reader is
-        // looking at it. One line, self-clearing, keeps that from reading as a bug.
+        // looking at it. One line stays until it is dismissed or replaced.
         const [autoTicked, setAutoTicked] = useState(0);
         const [ruleLearned, setRuleLearned] = useState('');
         const [rulesOpen, setRulesOpen] = useState(false);
-        const thrashCounts = useMemo(() => {
-          const counts = new Map();
-          for (const group of visible) {
-            if (group.source === 'turn' || group.source === 'subagent') continue;
-            if (resolvedMap[groupKey(group)] !== undefined) continue;
-            const key = thrashKeyOf(group);
-            if (key === '') continue;
-            counts.set(key, (counts.get(key) ?? 0) + 1);
-          }
-          return counts;
-        }, [visible, resolvedMap]);
-        const thrashOf = useCallback((group) => {
-          const key = thrashKeyOf(group);
-          return key === '' ? 0 : (thrashCounts.get(key) ?? 0);
-        }, [thrashCounts]);
-        const isNoteGroup = useCallback(
-          (group) =>
-            group.source !== 'turn' &&
-            group.source !== 'subagent' &&
-            group.count < LOOP_MIN_COUNT &&
-            thrashOf(group) < THRASH_MIN_COUNT &&
-            resolvedMap[groupKey(group)] === undefined,
-          [resolvedMap, thrashOf],
+        const visibleEntries = useMemo(
+          () =>
+            triage.entries.filter((entry) => {
+              if (sourceFilter !== 'all' && entry.group.source !== sourceFilter) return false;
+              if (unreadOnly && entry.fresh === 0) return false;
+              return true;
+            }),
+          [triage, sourceFilter, unreadOnly],
         );
-        const noteGroups = useMemo(() => visible.filter(isNoteGroup), [visible, isNoteGroup]);
-        const mainGroups = useMemo(() => visible.filter((group) => !isNoteGroup(group) && !(hideResolved && resolvedMap[groupKey(group)] !== undefined)), [visible, isNoteGroup, hideResolved, resolvedMap]);
-        const resolvedGroups = useMemo(() => (hideResolved ? visible.filter((group) => resolvedMap[groupKey(group)] !== undefined) : []), [visible, hideResolved, resolvedMap]);
+        const noteGroups = useMemo(() => visibleEntries.filter((entry) => entry.note).map((entry) => entry.group), [visibleEntries]);
+        const mainGroups = useMemo(
+          () => visibleEntries.filter((entry) => !entry.note && !(hideResolved && entry.resolved)).map((entry) => entry.group),
+          [visibleEntries, hideResolved],
+        );
+        const resolvedGroups = useMemo(
+          () => (hideResolved ? visibleEntries.filter((entry) => entry.resolved).map((entry) => entry.group) : []),
+          [visibleEntries, hideResolved],
+        );
         // A failure repeated three times in this session is a rule worth keeping:
         // learn its cause and fix once, then inject a short reminder into the very
         // same session so the agent stops making the same mistake.
@@ -3327,13 +3491,10 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           if (announced !== '') setRuleLearned(announced);
         }, [autoRules, grouped, thrashOf, session, sessionId, t, locale, markReadThrough]);
         // Counting records rather than groups: "3 new" reads as three failures,
-        // which is what the banner promises.
-        const attentionNew = useMemo(() => {
-          if (seen === null) return 0;
-          let total = 0;
-          for (const group of mainGroups) if (freshGroup(group)) total += group.count;
-          return total;
-        }, [mainGroups, freshGroup]);
+        // which is what the banner promises. Computed by triageGroups over all
+        // groups, so it ignores the chips and still counts a resolved root cause
+        // that occurred again.
+        const attentionNew = seen === null ? 0 : triage.attentionNew;
         // One notice at a time, in priority order. Each is dismissed explicitly
         // (or by reading); no timer silently removes information while reading.
         const noticeKey = attentionNew > 0 ? 'new' : autoTicked > 0 ? 'auto' : ruleLearned !== '' ? 'rule' : '';
@@ -3598,7 +3759,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                 h('div', { className: 'emx-emptyTitle' }, t('panel.empty.title')),
                 h('div', null, t('panel.empty.body')),
               )
-            : visible.length === 0
+            : visibleEntries.length === 0
               ? h('div', { className: 'emx-empty' }, h('div', { className: 'emx-emptyTitle' }, t('filter.empty')))
               : h(
                   'div',
@@ -3616,6 +3777,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                       resolved: resolvedMap[groupKey(record)] !== undefined,
                       childFailures: childFailuresOf(record),
                       thrashCount: thrashOf(record),
+                      autoRules,
                       onResolve,
                       onUnresolve,
                     }),
@@ -3681,6 +3843,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                           resolved: true,
                                           childFailures: childFailuresOf(record),
                                           thrashCount: thrashOf(record),
+                                          autoRules,
                                           onResolve,
                                           onUnresolve,
                                         }),
@@ -3711,6 +3874,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                           resolved: resolvedMap[groupKey(record)] !== undefined,
                                           childFailures: childFailuresOf(record),
                                           thrashCount: thrashOf(record),
+                                          autoRules,
                                           onResolve,
                                           onUnresolve,
                                         }),

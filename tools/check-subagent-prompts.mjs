@@ -14,9 +14,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { FIXED_MARKER } from '../src/markers.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'client.js'), 'utf8');
+const triage = readFileSync(join(here, '..', 'src', 'triage.js'), 'utf8');
 
 const cases = [];
 const check = (name, ok, detail) => cases.push({ name, ok: ok === true, detail });
@@ -47,14 +49,16 @@ check(
 
 check(
   'a settled subagent failure is not folded',
-  /group\.source !== 'turn' &&\n\s+group\.source !== 'subagent' &&\n\s+group\.count < LOOP_MIN_COUNT/.test(source),
-  'isNoteGroup excludes source=subagent',
+  /!resolved &&\s+group\.source !== 'turn' &&\s+group\.source !== 'subagent' &&\s+count < LOOP_MIN_COUNT &&\s+thrashCount < THRASH_MIN_COUNT/.test(triage) &&
+    source.includes("group.source !== 'subagent' &&"),
+  'triageGroups never classifies source=subagent as a self-heal note',
 );
 
 check(
   'the sidebar badge counts a settled subagent failure',
-  source.includes("if (item.source === 'turn' || item.source === 'subagent' || repeated) {"),
-  'badgeScan treats source=subagent as attention',
+  /function useRowUnread\(ctx, sessionId\)[\s\S]*?triageGroups\(groups, \{[\s\S]*?return result\.attentionNew;/.test(source) &&
+    triage.includes('if (entry.note) continue;'),
+  'useRowUnread delegates to triageGroups; subagent entries are not notes so they count as attention',
 );
 
 check(
@@ -96,8 +100,10 @@ check(
   'a child marker carries child=<id> and is ticked in its own bucket',
   source.includes("' child=' + childId") &&
     source.includes('fixedSeqs.children.get(childId)') &&
-    /FIXED_MARKER = \/ERROR-MONITOR-FIXED\\s\+seq=\(\\d\+\)\(\?:\\s\+child=/.test(source),
-  'seq=12 alone must not resolve a parent card',
+    FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=agent-3') &&
+    FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12') &&
+    !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child='),
+  'seq=12 alone must not resolve a parent card; child=<id> goes to its own bucket',
 );
 
 check(

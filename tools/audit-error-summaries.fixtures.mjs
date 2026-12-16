@@ -49,8 +49,8 @@ export const CASES = [
         cause: null,
         causeText: { zh: '', en: '' },
         nextText: {
-          zh: '从「更多」里点「只诊断」，让模型读原始事件后给定位；别在参数上瞎试',
-          en: 'Use More → Diagnose only so the model reads the original event, instead of guessing at the arguments',
+          zh: '点卡片上的「直接修复」，让模型读原始事件和原文后动手修；别在参数上瞎试',
+          en: 'Click "Fix it now" on the card so the model reads the original event and the raw payload, instead of guessing at the arguments',
         },
       },
     ],
@@ -177,8 +177,8 @@ export const CASES = [
         cause: null,
         causeText: { zh: '', en: '' },
         nextText: {
-          zh: '从「更多」里点「只诊断」，让模型读原始事件后给定位；别在参数上瞎试',
-          en: 'Use More → Diagnose only so the model reads the original event, instead of guessing at the arguments',
+          zh: '点卡片上的「直接修复」，让模型读原始事件和原文后动手修；别在参数上瞎试',
+          en: 'Click "Fix it now" on the card so the model reads the original event and the raw payload, instead of guessing at the arguments',
         },
       },
     ],
