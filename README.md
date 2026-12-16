@@ -296,7 +296,7 @@ node tools/audit-error-summaries.mjs --self-test
 
 ## 更新记录
 
-### 未发布
+### 1.7.3
 
 - **文档与界面重新对齐**：删掉已不存在的「更多 / 只诊断 / 重跑此步 / 搜索框 / 8 秒自清 / 不截断」说法。
   `next.default` 与 `thrashHint` 改为指向真实存在的「直接修复」按钮；「发送完整原文」实际在展开的
