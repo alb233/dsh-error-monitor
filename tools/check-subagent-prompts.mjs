@@ -56,9 +56,9 @@ check(
 
 check(
   'the sidebar badge counts a settled subagent failure',
-  /function useRowUnread\(ctx, sessionId\)[\s\S]*?triageGroups\(groups, \{[\s\S]*?return result\.attentionNew;/.test(source) &&
+  /function createRowUnreadStore\(ctx\)[\s\S]*?triageGroups\(groups, \{[\s\S]*?\}\)\.attentionNew;/.test(source) &&
     triage.includes('if (entry.note) continue;'),
-  'useRowUnread delegates to triageGroups; subagent entries are not notes so they count as attention',
+  'createRowUnreadStore delegates to triageGroups; subagent entries are not notes so they count as attention',
 );
 
 check(
@@ -71,11 +71,11 @@ check(
 );
 
 check(
-  'children are re-read on a timer, not only on a parent topSeq change',
+  'children are re-read on a timer, not on every parent topSeq change',
   source.includes('const CHILD_TTL_MS = 20000;') &&
     /age < CHILD_TTL_MS/.test(source) &&
     /setInterval\(\(\) => setChildTick\(\(value\) => value \+ 1\), CHILD_TTL_MS\)/.test(source) &&
-    source.includes('[childIdsKey, topSeq, records.length, childTick]'),
+    source.includes('[childIdsKey, records.length, childTick, sessionKey]'),
   'workflow children advance without parent events',
 );
 
@@ -96,15 +96,17 @@ check(
   'the parent watermark never judges a child seq',
 );
 
-check(
-  'a child marker carries child=<id> and is ticked in its own bucket',
-  source.includes('markerOf(record, sessionId)') &&
-    source.includes('fixedSeqs.children.get(childId)') &&
-    FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=agent-3') &&
-    FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=agent-3 sid=abc123') &&
-    FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12') &&
-    !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=') &&
-    !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 sid=foreign sid=other'),
+  check(
+    'a child marker carries child=<id> and is ticked in its own bucket',
+    source.includes('markerOf(record, sessionId, sessionNonceOf(sessionId))') &&
+      source.includes('fixedSeqs.children.get(childId)') &&
+      FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=agent-3') &&
+      FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=agent-3 sid=abc123') &&
+      FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=agent-3 sid=abc123 nonce=n1') &&
+      FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12') &&
+      !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=') &&
+      !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 sid=foreign sid=other') &&
+      !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 nonce=n1 nonce=n2'),
   'seq=12 alone must not resolve a parent card; child=<id> goes to its own bucket',
 );
 

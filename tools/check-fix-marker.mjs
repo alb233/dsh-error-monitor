@@ -74,9 +74,9 @@ const checks = [
     (src.match(/\{marker\} \(verbatim\)/g) || []).length + (src.match(/\{marker\}（原样照抄）/g) || []).length === 2,
   ],
   ['no template hard-codes a bare seq marker', !src.includes('ERROR-MONITOR-FIXED seq={seq}')],
-  ['marker is built by markerOf with the session fingerprint', src.includes('markerOf(record, sessionId)') && markerOf({ seq: 30 }, 'sess-a') === 'ERROR-MONITOR-FIXED seq=30 sid=' + sessionTagOf('sess-a')],
-  ['child cards carry child=<id>', markerOf({ seq: 31, child: 'agent-3' }, 'sess-a') === 'ERROR-MONITOR-FIXED seq=31 child=agent-3 sid=' + sessionTagOf('sess-a')],
-  ['fixedSeqsIn checks the session fingerprint in the monitor', src.includes('fixedSeqsIn(isRecord(settled.entries) ? settled.entries.entries : undefined, sessionTagOf(sessionId))')],
+  ['marker is built by markerOf with sid and nonce', src.includes('markerOf(record, sessionId, sessionNonceOf(sessionId))') && markerOf({ seq: 30 }, 'sess-a', 'nonce1') === 'ERROR-MONITOR-FIXED seq=30 sid=' + sessionTagOf('sess-a') + ' nonce=nonce1'],
+  ['child cards carry child=<id>', markerOf({ seq: 31, child: 'agent-3' }, 'sess-a', 'nonce1') === 'ERROR-MONITOR-FIXED seq=31 child=agent-3 sid=' + sessionTagOf('sess-a') + ' nonce=nonce1'],
+  ['fixedSeqsIn checks sid and nonce in the monitor', src.includes('fixedSeqsIn(isRecord(settled.entries) ? settled.entries.entries : undefined, sessionTagOf(sessionId), sessionNonceOf(sessionId))')],
   ['verify step is per-origin', src.includes("verifyStep: childId === '' ? t('send.verifyParent') : t('send.verifyChild')")],
   ['child prompt tells the agent the session ended', src.includes('which has already ended') || src.includes('已经结束的子智能体会话')],
   ['the prompt still asks for a line of its own at the end', src.includes('end the reply with a line of its own: {marker}') || src.includes('才在回复最后单独写一行：{marker}')],
@@ -98,5 +98,25 @@ for (const [name, sid, entries, want] of sidCases) {
   if (!ok) failed += 1;
   console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  -> parent [' + got.join(', ') + ']');
 }
-console.log(failed === 0 ? '\nall ' + (cases.length + checks.length + sidCases.length) + ' cases pass' : '\n' + failed + ' failing');
+
+// Nonce-scoped mode: a prompt from another session, or a hand-forged sid,
+// cannot tick off a card even if it carries the right seq.
+const nonceCases = [
+  ['matching sid and nonce accepted', [message(9, [text(markerOf({ seq: 50 }, 'sess-a', 'nonce1'))])], [50], {}],
+  ['wrong nonce rejected', [message(9, [text('ERROR-MONITOR-FIXED seq=51 sid=' + sessionTagOf('sess-a') + ' nonce=other')])], [], {}],
+  ['missing nonce rejected', [message(9, [text('ERROR-MONITOR-FIXED seq=52 sid=' + sessionTagOf('sess-a'))])], [], {}],
+  ['wrong sid rejected even with nonce', [message(9, [text('ERROR-MONITOR-FIXED seq=53 sid=' + sessionTagOf('sess-b') + ' nonce=nonce1')])], [], {}],
+  ['child marker carries nonce in its own bucket', [message(9, [text(markerOf({ seq: 54, child: 'agent-3' }, 'sess-a', 'nonce1'))])], [], { 'agent-3': [54] }],
+];
+for (const [name, entries, wantParent, wantChildren] of nonceCases) {
+  const result = fixedSeqsIn(entries, sessionTagOf('sess-a'), 'nonce1');
+  const gotParent = parents(result);
+  const gotChildren = children(result);
+  const ok =
+    JSON.stringify(gotParent) === JSON.stringify(wantParent) &&
+    JSON.stringify(gotChildren) === JSON.stringify(Object.fromEntries(Object.entries(wantChildren).sort()));
+  if (!ok) failed += 1;
+  console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  -> parent [' + gotParent.join(', ') + '] children ' + JSON.stringify(gotChildren));
+}
+console.log(failed === 0 ? '\nall ' + (cases.length + checks.length + sidCases.length + nonceCases.length) + ' cases pass' : '\n' + failed + ' failing');
 process.exit(failed === 0 ? 0 : 1);

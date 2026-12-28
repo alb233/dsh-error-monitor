@@ -133,9 +133,28 @@ for (const key of en.keys()) {
   if (mentions <= 2) problems.push('unused cause key ' + key);
 }
 
+// Published plugin metadata lives in locale/*.json, not in client.js's MESSAGES.
+// Keep the English description in lockstep with package.json so the store/market
+// listing and the package manifest never advertise different feature sets.
+const root = path.join(here, '..');
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+for (const lang of ['en', 'zh']) {
+  const meta = JSON.parse(fs.readFileSync(path.join(root, 'locale', lang + '.json'), 'utf8')).meta;
+  if (!meta || typeof meta.title !== 'string' || !meta.title.trim()) {
+    problems.push('locale/' + lang + '.json has no meta.title');
+    continue;
+  }
+  if (typeof meta.description !== 'string' || !meta.description.trim()) {
+    problems.push('locale/' + lang + '.json has no meta.description');
+  }
+  if (lang === 'en' && meta.description !== pkg.description) {
+    problems.push('locale/en.json meta.description drifted from package.json description');
+  }
+}
+
 const total = en.size;
 if (problems.length === 0) {
-  console.log('locale keys match: ' + total + ' keys, ' + causeKeys.length + ' causes');
+  console.log('locale keys match: ' + total + ' keys, ' + causeKeys.length + ' causes, published metadata OK');
   process.exit(0);
 }
 for (const p of problems) console.log('FAIL  ' + p);

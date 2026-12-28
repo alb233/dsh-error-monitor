@@ -23,7 +23,6 @@
     "locale/*.json",
     "icon.svg",
     "src/*.js",
-    "tools/*.mjs",
     "README.md"
   ],
   "dsh": {

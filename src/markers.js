@@ -16,8 +16,11 @@
  * child card must name its child. `sid` is a short fingerprint of the session
  * that issued the prompt, so a marker pasted from another session cannot tick
  * off a card here; markers without `sid` remain valid for backward compat.
+ * An optional `nonce` is a per-session random challenge: when the monitor
+ * issues one, only a marker carrying that exact sid and nonce is accepted,
+ * so another session's prompt cannot be replayed to tick off a card here.
  */
-export const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?(?:[ \t]+sid=([A-Za-z0-9_-]{1,32}))?$/;
+export const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?(?:[ \t]+sid=([A-Za-z0-9_-]{1,32}))?(?:[ \t]+nonce=([A-Za-z0-9_-]{1,32}))?$/;
 
 /** Short, stable fingerprint of a session id (FNV-1a, base36). */
 export function sessionTagOf(sessionId) {
@@ -31,12 +34,13 @@ export function sessionTagOf(sessionId) {
 }
 
 /** Build the exact marker line the agent must copy at the end of its answer. */
-export function markerOf(record, sessionId) {
+export function markerOf(record, sessionId, nonce) {
   if (record === undefined || record === null) return '';
   let text = 'ERROR-MONITOR-FIXED seq=' + String(record.seq);
   if (typeof record.child === 'string' && record.child !== '') text += ' child=' + record.child;
   const sid = sessionTagOf(sessionId);
   if (sid !== '') text += ' sid=' + sid;
+  if (typeof nonce === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(nonce)) text += ' nonce=' + nonce;
   return text;
 }
 
@@ -80,17 +84,19 @@ function trailingMarkers(text) {
         seq,
         child: typeof match[2] === 'string' ? match[2] : '',
         sid: typeof match[3] === 'string' ? match[3] : '',
+        nonce: typeof match[4] === 'string' ? match[4] : '',
       });
     }
   }
   return found;
 }
 
-export function fixedSeqsIn(entries, expectedSid) {
+export function fixedSeqsIn(entries, expectedSid, expectedNonce) {
   const parent = new Set();
   const children = new Map();
   if (!Array.isArray(entries)) return { parent, children };
   const wantSid = typeof expectedSid === 'string' ? expectedSid : '';
+  const wantNonce = typeof expectedNonce === 'string' ? expectedNonce : '';
   // Only the newest assistant message is the final answer. A marker written
   // earlier, before the agent went on calling tools, is not a final report.
   let finalText = '';
@@ -116,7 +122,13 @@ export function fixedSeqsIn(entries, expectedSid) {
   }
   if (finalText === '') return { parent, children };
   for (const marker of trailingMarkers(finalText)) {
-    if (wantSid !== '' && marker.sid !== '' && marker.sid !== wantSid) continue;
+    if (wantNonce !== '') {
+      // A nonce-bearing card is strict: no sid, wrong sid or wrong nonce
+      // (including another session's replay) cannot resolve it.
+      if (marker.nonce !== wantNonce || marker.sid !== wantSid) continue;
+    } else if (wantSid !== '' && marker.sid !== '' && marker.sid !== wantSid) {
+      continue;
+    }
     if (marker.child === '') {
       parent.add(marker.seq);
       continue;

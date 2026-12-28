@@ -55,35 +55,40 @@ function hasSessionsUsing(dir) {
 }
 
 const checkout = findDshCheckout(root);
-let contract;
+let observed = null;
 let source;
 if (checkout) {
   const entries = readCatalog(checkout.dir);
   if (entries) {
-    contract = {
+    observed = {
       version: checkout.version,
-      slots: Object.fromEntries(
-        Object.keys(CONTRACT_040.slots).map((key) => [key, entries.get(key) || { kind: '', scope: '', useSessionStatus: false }]),
-      ),
+      slots: entries,
       sessionsUsing: hasSessionsUsing(checkout.dir),
     };
     source = 'local DSH ' + checkout.version + ' slot catalog';
   } else {
-    contract = CONTRACT_040;
     source = 'pinned 0.4.0-rc.1 snapshot (slot catalog not found)';
   }
 } else {
-  contract = CONTRACT_040;
   source = 'pinned 0.4.0-rc.1 snapshot (no local DSH checkout)';
 }
 
+// The pinned snapshot is a contract declaration, not a runtime observation:
+// never assert it against itself (that would pass even if DSH broke the slots).
 assert.ok(
-  satisfiesRange(contract.version, pkg.engines.dsh),
-  'DSH ' + contract.version + ' does not satisfy engines.dsh ' + pkg.engines.dsh,
+  satisfiesRange(CONTRACT_040.version, pkg.engines.dsh),
+  'engines.dsh ' + pkg.engines.dsh + ' does not cover the pinned ' + CONTRACT_040.version + ' contract',
 );
+if (observed) {
+  assert.ok(
+    satisfiesRange(observed.version, pkg.engines.dsh),
+    'DSH ' + observed.version + ' does not satisfy engines.dsh ' + pkg.engines.dsh,
+  );
+}
 
 for (const [key, expected] of Object.entries(CONTRACT_040.slots)) {
-  const actual = contract.slots[key];
+  if (!observed) continue;
+  const actual = observed.slots.get(key);
   assert.ok(actual, 'missing slot contract: ' + key);
   assert.equal(actual.kind, expected.kind, key + ' kind changed');
   assert.equal(actual.scope, expected.scope, key + ' scope changed');
@@ -91,17 +96,18 @@ for (const [key, expected] of Object.entries(CONTRACT_040.slots)) {
     assert.ok(actual.useSessionStatus, key + ' no longer exposes useSessionStatus');
   }
 }
-assert.ok(contract.sessionsUsing, 'sessions.using() contract is missing');
+if (observed) assert.ok(observed.sessionsUsing, 'sessions.using() contract is missing');
 
 const injected = Array.from(client.matchAll(/slots\.inject\('([^']+)'/g), (m) => m[1]);
 assert.ok(injected.length > 0, 'client.js injects no slots');
 for (const key of injected) {
   assert.ok(key in CONTRACT_040.slots, 'client.js injects an unverified slot: ' + key);
-  assert.ok(contract.slots[key], 'client.js injects a slot absent from ' + source + ': ' + key);
+  if (observed) assert.ok(observed.slots.has(key), 'client.js injects a slot absent from ' + source + ': ' + key);
 }
 
 console.log(
-  'DSH slot contract OK (' + source + '): ' +
+  (observed ? 'DSH slot contract OK' : 'DSH slot contract (snapshot only; runtime check skipped)') +
+    ' (' + source + '): ' +
     Object.keys(CONTRACT_040.slots).length + ' slots, sessions.using, ' +
     injected.length + ' injections, engines.dsh ' + pkg.engines.dsh,
 );

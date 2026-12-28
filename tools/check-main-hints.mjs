@@ -65,7 +65,7 @@ check(
 
 check(
   'repair commands follow the failure, not the host',
-  source.includes("const platform = windowsPath || (!unixPath && !unixText) ? 'ps' : 'posix';") &&
+  source.includes("const platform = windowsPath || (!unixPath && !unixText) || windowsText ? 'ps' : 'posix';") &&
     source.includes("const table = values.platform === 'posix' ? FIX_COMMANDS_POSIX : FIX_COMMANDS;"),
   'posix failures get posix commands',
 );

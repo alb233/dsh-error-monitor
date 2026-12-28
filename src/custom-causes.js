@@ -65,7 +65,11 @@ function normalizeCommands(value) {
   const out = [];
   for (const cmd of value) {
     if (typeof cmd !== 'string' || cmd.trim() === '' || cmd.length > 300) return null;
-    out.push(cmd.trim());
+    const line = cmd.trim();
+    // Custom rules come from user-edited JSON: allow a single pipe for
+    // filtering, never shell chaining, substitution or redirection.
+    if (/[\u0000-\u001f\u007f]|(?:\$\()|[`;&<>]|\|\|/.test(line)) return null;
+    out.push(line);
   }
   return out;
 }
@@ -73,6 +77,8 @@ function normalizeCommands(value) {
 /** Reset to built-in tables, then prepend validated rules. Returns { count, error }. */
 export function applyCustomCauses(raw) {
   const parsed = normalizeCustomCauses(raw);
+  // A failed edit must not wipe the rules that are already working.
+  if (parsed.error) return { count: 0, error: parsed.error };
   CAUSES.splice(0, CAUSES.length, ...CAUSE_BASE);
   for (const key of Object.keys(NEXT_ACTIONS)) if (!(key in NEXT_BASE)) delete NEXT_ACTIONS[key];
   for (const key of Object.keys(FIX_COMMANDS)) if (!(key in WIN_BASE)) delete FIX_COMMANDS[key];
@@ -80,7 +86,6 @@ export function applyCustomCauses(raw) {
   Object.assign(NEXT_ACTIONS, NEXT_BASE);
   Object.assign(FIX_COMMANDS, WIN_BASE);
   Object.assign(FIX_COMMANDS_POSIX, POSIX_BASE);
-  if (parsed.error) return { count: 0, error: parsed.error };
   const custom = parsed.rules.map((rule) => {
     return {
       re: new RegExp(escapeRe(rule.match), 'i'),

@@ -227,7 +227,7 @@ export const FIX_COMMANDS = {
     "Get-ChildItem -LiteralPath '{dir}' -Force | Select-Object -First 20 Name,Length",
   ],
   'cause.notdir': ["Get-Item -LiteralPath '{path}' | Select-Object FullName,PSIsContainer"],
-  'cause.module': ['python -m pip install {module}'],
+    'cause.module': ['python -m pip show {module}'],
   'cause.command': ["Get-Command '{command}' -ErrorAction SilentlyContinue | Select-Object Name,Source", "Get-Command '{command}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source"],
   'cause.nospace': [
     "Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}",
@@ -254,7 +254,7 @@ export const FIX_COMMANDS_POSIX = {
   'cause.port': ["ss -ltnp 'sport = :{port}' 2>/dev/null || lsof -nP -iTCP:{port} -sTCP:LISTEN"],
   'cause.enoent': ["test -e '{path}' && ls -ld '{path}' || ls -la '{dir}' | head -20"],
   'cause.notdir': ["ls -ld '{path}'"],
-  'cause.module': ['python -m pip install {module}'],
+  'cause.module': ['python -m pip show {module}'],
   'cause.command': ["command -v '{command}' || type -a '{command}'"],
   'cause.nospace': ['df -h .'],
   'cause.nogit': ['git rev-parse --show-toplevel', 'ls -la | head -20'],
@@ -345,11 +345,15 @@ function repairValues(record, raw) {
   const unixPath = path.charAt(0) === '/';
   const windowsPath = /^[A-Za-z]:[\\/]/.test(path);
   const unixText = /\bash:|\/bin\/sh\b|\bsh: \d+:/i.test(raw) || /command not found/i.test(raw);
-  const platform = windowsPath || (!unixPath && !unixText) ? 'ps' : 'posix';
+  const windowsText = /\b(?:PowerShell|WinError|cmd\.exe|PS C:\\)/i.test(raw) ||
+    /不是内部或外部命令|系统找不到/i.test(raw);
+  // A drive path is the strongest host signal; otherwise prefer an explicit
+  // shell marker, and treat mixed Windows/POSIX wording as ambiguous -> ps.
+  const platform = windowsPath || (!unixPath && !unixText) || windowsText ? 'ps' : 'posix';
   // PowerShell closes a literal quote by doubling it; a POSIX shell closes
   // the string, escapes the quote and reopens it.
   const quoted = (value) => {
-    if (value === '' || /[\u0000-\u001f]/.test(value)) return '';
+    if (value === '' || value.length > 512 || /[\u0000-\u001f]/.test(value)) return '';
     return platform === 'ps' ? value.replace(/'/g, "''") : value.replace(/'/g, "'\\''");
   };
   return {

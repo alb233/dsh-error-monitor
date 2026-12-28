@@ -31,22 +31,54 @@ const pendingInjections = new Set();
 // session refuses a prompt; a successful acceptance clears the failure streak.
 const injectionBudget = new Map();
 const injectionRetries = new Map();
+const injectionRetryCounts = new Map();
+const sessionNonces = new Map();
+
+function sessionNonceOf(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return '';
+  let nonce = sessionNonces.get(sessionId);
+  if (typeof nonce !== 'string') {
+    nonce = (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)).slice(0, 16);
+    sessionNonces.set(sessionId, nonce);
+  }
+  return nonce;
+}
+const INJECTION_MAX_RETRIES = 3;
 function clearInjectionRetry(pendingKey) {
   const timer = injectionRetries.get(pendingKey);
   if (timer !== undefined) {
     window.clearTimeout(timer);
     injectionRetries.delete(pendingKey);
   }
+  injectionRetryCounts.delete(pendingKey);
+}
+function clearInjectionRetriesFor(sessionId) {
+  const prefix = String(sessionId) + '|';
+  for (const key of injectionRetries.keys()) {
+    if (key.startsWith(prefix)) clearInjectionRetry(key);
+  }
 }
 function scheduleInjectionRetry(pendingKey, delay, run) {
+  const attempts = injectionRetryCounts.get(pendingKey) ?? 0;
+  if (attempts >= INJECTION_MAX_RETRIES) {
+    clearInjectionRetry(pendingKey);
+    return false;
+  }
   clearInjectionRetry(pendingKey);
+  injectionRetryCounts.set(pendingKey, attempts + 1);
   injectionRetries.set(
     pendingKey,
     window.setTimeout(() => {
       injectionRetries.delete(pendingKey);
+      // Turning auto-rules off while a retry waits must cancel the prompt.
+      if (readNumber(AUTO_RULES_KEY) !== 1) {
+        injectionRetryCounts.delete(pendingKey);
+        return;
+      }
       run();
     }, delay),
   );
+  return true;
 }
 // Persisted preference: hide already-resolved cards behind a fold by default.
 const HIDE_RESOLVED_KEY = PACKAGE + '.hideResolvedByDefault.';
@@ -816,6 +848,16 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 
     function writeNumber(key, value) {
       try {
+        // Two mounts (sidebar row and panel) seed the same watermark on first
+        // sight. A seed from a throttled snapshot must never move the mark
+        // backwards over a real unread state.
+        if (typeof key === 'string' && key.startsWith(SEEN_PREFIX)) {
+          const current = readNumber(key);
+          if (current !== null && current > value) {
+            notifyStoreKey(key);
+            return;
+          }
+        }
         window.localStorage.setItem(key, String(value));
         if (typeof key === 'string' && key.startsWith(SEEN_PREFIX)) touchSeenIndex(key.slice(SEEN_PREFIX.length));
       } catch {
@@ -869,11 +911,25 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         order.unshift(sessionId);
         while (order.length > SEEN_CAP) {
           const evicted = order.pop();
-          try {
-            window.localStorage.removeItem(SEEN_PREFIX + evicted);
-          } catch {
-            /* eviction is best-effort */
+          for (const prefix of [
+            SEEN_PREFIX,
+            SEEN_CHILD_PREFIX,
+            RESOLVED_PREFIX,
+            AUTO_PREFIX,
+            RULES_PREFIX,
+            RULES_INJECTED_PREFIX,
+          ]) {
+            const key = prefix + evicted;
+            try {
+              window.localStorage.removeItem(key);
+            } catch {
+              /* eviction is best-effort */
+            }
+            notifyStoreKey(key);
           }
+          injectionBudget.delete(evicted);
+          sessionNonces.delete(evicted);
+          clearInjectionRetriesFor(evicted);
         }
         window.localStorage.setItem(SEEN_INDEX_KEY, JSON.stringify(order));
       } catch {
@@ -1041,6 +1097,15 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 
     const RULES_CAP = 50;
 
+    function isSessionRule(rule) {
+      return isRecord(rule) &&
+        typeof rule.id === 'string' &&
+        rule.id.length <= 200 &&
+        typeof rule.pattern === 'string' &&
+        rule.pattern.length > 0 &&
+        rule.pattern.length <= 2000;
+    }
+
     /** Session rules learned from repeated failures, newest last. Disabled rules
      * stay here so the learning effect cannot silently revive them. */
     function readSessionRules(sessionId) {
@@ -1049,7 +1114,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       try {
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) return [];
-        return parsed.filter((rule) => isRecord(rule) && typeof rule.id === 'string' && typeof rule.pattern === 'string').slice(-RULES_CAP);
+        return parsed.filter(isSessionRule).slice(-RULES_CAP);
       } catch {
         return [];
       }
@@ -1066,9 +1131,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         if (raw === null) return [];
         try {
           const parsed = JSON.parse(raw);
-          return Array.isArray(parsed)
-            ? parsed.filter((rule) => isRecord(rule) && typeof rule.id === 'string' && typeof rule.pattern === 'string')
-            : [];
+          return Array.isArray(parsed) ? parsed.filter(isSessionRule) : [];
         } catch {
           return [];
         }
@@ -1121,6 +1184,26 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
      */
     const noticeStates = new Map();
 
+    /** Which children already have a parent-side failure notice. */
+    function noticeChildrenOf(records) {
+      const set = new Set();
+      for (const record of records) {
+        if (record.source === 'subagent' && typeof record.child === 'string' && record.child !== '') set.add(record.child);
+      }
+      return set;
+    }
+
+    /** Highest parent notice seq for one child, used to place child cards. */
+    function noticeSeqOf(records, childId) {
+      let noticeSeq = 0;
+      for (const record of records) {
+        if (record.source === 'subagent' && record.child === childId && Number.isFinite(record.seq) && record.seq > noticeSeq) {
+          noticeSeq = record.seq;
+        }
+      }
+      return noticeSeq;
+    }
+
     /** Resolve the Session object behind an id, or undefined while unretained. */
     function sessionOf(sessions, sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '' || sessions === undefined) return undefined;
@@ -1134,14 +1217,14 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     }
 
     /** Fold durable failures and the live runtime notice into one newest-first list. */
-    function collectRecords(entriesSnapshot, sessionSnapshot, cacheKey) {
+    function collectRecords(entriesSnapshot, sessionSnapshot, cacheKey, sessionKey) {
       const entries = isRecord(entriesSnapshot) ? entriesSnapshot.entries : undefined;
       let list = foldErrorsCached(entries, cacheKey);
       const notice = isRecord(sessionSnapshot) ? sessionSnapshot.lastAgentError : undefined;
       if (typeof notice === 'string' && notice.trim() !== '') {
-        const key = String(notice.trim());
-        // Both values live for the page's lifetime; a cap keeps a very long
-        // session from growing the map without bound.
+        // Scope by session: two sessions with the same error text must not
+        // share a single arrival time or ordering slot.
+        const key = String(sessionKey === undefined ? '' : sessionKey) + '\0' + String(notice.trim());
         if (!noticeStates.has(key)) {
           if (noticeStates.size >= 100) noticeStates.delete(noticeStates.keys().next().value);
           let top = 0;
@@ -1210,6 +1293,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 
     function useErrorFeed(ctx, sessionId, options) {
       const baseline = options !== undefined && options.baseline === true;
+      const sessionKey = String(sessionId);
       const sessions = safeService(ctx, 'sessions');
       const sessionsRef = useRef(sessions);
       sessionsRef.current = sessions;
@@ -1231,11 +1315,11 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       );
       const settled = useThrottledValue(feedInput, 200);
       const records = useMemo(
-        () => collectRecords(settled.entries, settled.session, String(sessionId) + ':v' + customVersion),
-        [settled, sessionId, customVersion],
+        () => collectRecords(settled.entries, settled.session, sessionKey + ':v' + customVersion, sessionKey),
+        [settled, sessionKey, customVersion],
       );
       const fixedSeqs = useMemo(
-        () => fixedSeqsIn(isRecord(settled.entries) ? settled.entries.entries : undefined, sessionTagOf(sessionId)),
+        () => fixedSeqsIn(isRecord(settled.entries) ? settled.entries.entries : undefined, sessionTagOf(sessionId), sessionNonceOf(sessionId)),
         [settled.entries, sessionId],
       );
       const topSeq = records.length === 0 ? 0 : records[0].seq;
@@ -1287,18 +1371,24 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       const childIds = childScan.ids;
       const childOverflow = childScan.overflow;
       const childIdsKey = childIds.join(String.fromCharCode(1));
-      // Keyed by child id and re-read whenever the parent learns of a new failure,
-      // so a child that failed again is never frozen at its first read. The effect
-      // depends on the failure count rather than the record array: an ordinary
-      // event must not re-open every child generation.
-      const childCache = useRef(new Map());
-      const childFingerprint = useRef('');
+      // All child state is bucketed by parent session: a View body reused for a
+      // different session must never inherit the previous session's child cache,
+      // rotation cursor, or seeded flag.
+      const CHILD_SCOPE_CAP = 50;
+      const childScopes = useRef(new Map());
+      let scope = childScopes.current.get(sessionKey);
+      if (scope === undefined) {
+        if (childScopes.current.size >= CHILD_SCOPE_CAP) {
+          childScopes.current.delete(childScopes.current.keys().next().value);
+        }
+        scope = { cache: new Map(), fingerprint: '', childSet: '', childCursor: 0, seeded: false };
+        childScopes.current.set(sessionKey, scope);
+      }
       const recordsRef = useRef(records);
       recordsRef.current = records;
-      const [childRecords, setChildRecords] = useState([]);
+      const [childFeed, setChildFeed] = useState({ sessionKey, records: [] });
+      const childRecords = childFeed.sessionKey === sessionKey ? childFeed.records : [];
       const [childTick, setChildTick] = useState(0);
-      const childSet = useRef('');
-      const childCursor = useRef(0);
 
       useEffect(() => {
         if (typeof document !== 'undefined' && document.hidden) return undefined;
@@ -1307,9 +1397,9 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         // Opening 25 children at once costs 25 retain/release round trips. Read a
         // slice per pass instead, rotating; only a change in the child set (or a
         // first sight) reads them all, because those records are new anyway.
-        const previous = childSet.current === '' ? [] : childSet.current.split(String.fromCharCode(1));
+        const previous = scope.childSet === '' ? [] : scope.childSet.split(String.fromCharCode(1));
         const added = ids.filter((id) => previous.indexOf(id) === -1);
-        childSet.current = childIdsKey;
+        scope.childSet = childIdsKey;
         let batch;
         if (previous.length === 0) {
           batch = ids;
@@ -1318,35 +1408,38 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           // the rotation pick up the rest.
           batch = added.slice(0, CHILD_BATCH);
         } else if (ids.length > CHILD_BATCH) {
-          const start = childCursor.current % ids.length;
+          const start = scope.childCursor % ids.length;
           batch = [];
           for (let k = 0; k < CHILD_BATCH; k += 1) batch.push(ids[(start + k) % ids.length]);
-          childCursor.current = start + batch.length;
+          scope.childCursor = start + batch.length;
         } else {
           batch = ids;
         }
         const run = async () => {
           const current = sessionsRef.current;
-          const cache = childCache.current;
+          const cache = scope.cache;
           for (const id of batch) {
             const entry = cache.get(id);
             const age = entry === undefined ? Infinity : Date.now() - (Number.isFinite(entry.stamp) ? entry.stamp : 0);
-            if (entry !== undefined && entry.topSeq === topSeq && age < CHILD_TTL_MS) continue;
+            // A fresh parent event must not invalidate every child transcript:
+            // child orderSeq is anchored to `base` and refreshed by TTL/poll.
+            if (entry !== undefined && age < CHILD_TTL_MS) continue;
             const fresh = await readChildRecords(current, id);
             if (cancelled) return;
-            cache.set(id, { records: fresh, topSeq, stamp: Date.now() });
+            cache.set(id, {
+              records: fresh,
+              base: Math.max(noticeSeqOf(recordsRef.current, id), topSeq, 1),
+              stamp: Date.now(),
+            });
           }
           if (cancelled) return;
+          for (const id of cache.keys()) if (ids.indexOf(id) === -1) cache.delete(id);
           const merged = [];
           const latest = recordsRef.current;
           for (const id of ids) {
             const found = cache.get(id);
             if (found === undefined || !Array.isArray(found.records)) continue;
-            let noticeSeq = 0;
-            for (const record of latest) {
-              if (record.source === 'subagent' && record.child === id && Number.isFinite(record.seq) && record.seq > noticeSeq) noticeSeq = record.seq;
-            }
-            const base = Math.max(noticeSeq, topSeq, 1);
+            const base = Number.isFinite(found.base) ? found.base : Math.max(noticeSeqOf(latest, id), topSeq, 1);
             for (let i = 0; i < found.records.length; i += 1) {
               merged.push(Object.assign({}, found.records[i], { orderSeq: base - 0.01 - i * 0.0001 }));
             }
@@ -1354,13 +1447,13 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           const fingerprint = merged
             .map((record) => String(record.childId) + ':' + String(record.seq) + ':' + String(record.orderSeq))
             .join('|');
-          if (fingerprint === childFingerprint.current) return;
-          childFingerprint.current = fingerprint;
-          setChildRecords(merged);
+          if (fingerprint === scope.fingerprint) return;
+          scope.fingerprint = fingerprint;
+          setChildFeed({ sessionKey, records: merged });
         };
         void run();
         return () => { cancelled = true; };
-      }, [childIdsKey, topSeq, records.length, childTick]);
+      }, [childIdsKey, records.length, childTick, sessionKey]);
 
       // A workflow child reports nothing to its parent, so its own transcript can
       // advance with the parent's topSeq standing still: poll slowly while any child
@@ -1384,9 +1477,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 
       // First sight of a session must not light up history either: seed each child's
       // watermark from the failures already read for it, once.
-      const childSeeded = useRef(false);
       useEffect(() => {
-        if (!baseline || childSeeded.current || childRecords.length === 0) return;
+        if (!baseline || scope.seeded || childRecords.length === 0) return;
         const map = readSeenChildren(sessionId);
         let touched = false;
         for (const record of childRecords) {
@@ -1395,17 +1487,14 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           map[record.childId] = record.seq;
           touched = true;
         }
-        childSeeded.current = true;
+        scope.seeded = true;
         if (touched) writeSeenChildren(sessionId, map);
       }, [baseline, childRecords, sessionId]);
 
       // A child generation's own failures only count when no parent notice already
       // reports that child: counting both would show one failure twice.
       const unread = useMemo(() => {
-        const noticeChildren = new Set();
-        for (const record of records) {
-          if (record.source === 'subagent' && typeof record.child === 'string' && record.child !== '') noticeChildren.add(record.child);
-        }
+        const noticeChildren = noticeChildrenOf(records);
         const fresh = (seq) => (Number.isFinite(seq) ? (seen === null ? false : seq > seen) : false);
         let count = 0;
         for (const record of records) if (fresh(record.seq)) count += 1;
@@ -1427,11 +1516,10 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         [seen, seenKey],
       );
       const markRead = useCallback(() => {
-        let through = topSeq;
-        for (const record of childRecords) {
-          if (typeof record.orderSeq === 'number' && record.orderSeq > through) through = record.orderSeq;
-        }
-        markReadThrough(through);
+        // Child orderSeq lives in the parent's sequence space only for display;
+        // advancing the parent watermark past it would swallow future parent
+        // errors. Children are marked in their own ledger below.
+        markReadThrough(topSeq);
         // Children need their own marks: the parent watermark says nothing about
         // a sequence space that restarts at 1.
         const map = readSeenChildren(sessionId);
@@ -1479,8 +1567,10 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
      * card is new when its own child watermark is behind it, not when the
      * parent's watermark is: the two sequence spaces never compare.
      */
-    function freshGroupIn(group, seen, seenChildren) {
+    function freshGroupIn(group, seen, seenChildren, noticeChildren) {
       if (group.fromChild) {
+        // A child already reported by a parent failure notice is counted once.
+        if (noticeChildren !== undefined && noticeChildren.has(group.childId)) return false;
         const mark = seenChildren[group.childId];
         return typeof mark === 'number' && Number.isFinite(group.seq) && group.seq > mark;
       }
@@ -1488,55 +1578,153 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     }
 
     /**
-     * The sidebar's unread count for one Session. It folds the same records as
-     * the panel (collectRecords, runtime notice included) and runs the same
-     * triageGroups(), so the row triangle and the panel banner always agree on
-     * what needs attention. Child-internal failures are not read here — the row
-     * does no RPC; a settled subagent is visible through its parent notice.
+     * One shared sidebar counter for every session row. It folds the same
+     * records as the panel (collectRecords, runtime notice included) and runs
+     * the same triageGroups(), so the row triangle and the panel banner always
+     * agree on what needs attention. Child-internal failures are not read here —
+     * the row does no RPC; a settled subagent is visible through its parent
+     * notice.
+     *
+     * Previously each row subscribed to its own Session eventSource and ran the
+     * full fold/triage synchronously on every notification (O(rows × events)).
+     * Now one watcher per session coalesces bursts into a single recompute and
+     * publishes a small count map; rows only read that snapshot and never bind
+     * or retain a Session.
      */
-    function useRowUnread(ctx, sessionId) {
+    function createRowUnreadStore(ctx) {
       const sessions = safeService(ctx, 'sessions');
-      const session = sessionOf(sessions, sessionId);
-      const entriesSnapshot = useStoreValue(session !== undefined ? session.eventSource : undefined);
-      const sessionSnapshot = useStoreValue(session !== undefined ? session : undefined);
-      const seen = useSeenValue(SEEN_PREFIX + String(sessionId));
-      const resolvedRaw = useStoreString(RESOLVED_PREFIX + String(sessionId));
-      const resolvedMap = useMemo(() => {
-        if (resolvedRaw === null) return {};
+      const watchers = new Map();
+      const listeners = new Set();
+      const pending = new Set();
+      let counts = new Map();
+      let flushTimer = null;
+
+      const snapshotOf = (store) => {
+        if (store === undefined || store === null || typeof store.getSnapshot !== 'function') return undefined;
         try {
-          const parsed = JSON.parse(resolvedRaw);
+          return store.getSnapshot();
+        } catch {
+          return undefined;
+        }
+      };
+
+      const subscribeOf = (store, onChange) => {
+        if (store !== undefined && store !== null && typeof store.subscribe === 'function') {
+          try {
+            return store.subscribe(onChange);
+          } catch {
+            /* a broken store must never break the sidebar */
+          }
+        }
+        return () => {};
+      };
+
+      const resolvedOf = (sessionId) => {
+        const raw = readStoreString(RESOLVED_PREFIX + String(sessionId));
+        if (raw === null) return {};
+        try {
+          const parsed = JSON.parse(raw);
           return isRecord(parsed) ? parsed : {};
         } catch {
           return {};
         }
-      }, [resolvedRaw]);
-      const records = useMemo(
-        () => collectRecords(entriesSnapshot, sessionSnapshot, sessionId),
-        [entriesSnapshot, sessionSnapshot, sessionId],
-      );
-      const topSeq = records.length === 0 ? 0 : records[0].seq;
+      };
 
-      // The same seed as the panel: installing the plugin must not light up every
-      // failure a session ever recorded.
-      useEffect(() => {
-        if (seen === null) writeNumber(SEEN_PREFIX + String(sessionId), topSeq);
-      }, [seen, sessionId, topSeq]);
-
-      const attention = useMemo(() => {
+      const compute = (sessionId) => {
+        const session = sessionOf(sessions, sessionId);
+        const entriesSnapshot = snapshotOf(session !== undefined ? session.eventSource : undefined);
+        const sessionSnapshot = snapshotOf(session);
+        const seenKey = SEEN_PREFIX + String(sessionId);
+        const seen = readNumber(seenKey);
+        const records = collectRecords(entriesSnapshot, sessionSnapshot, String(sessionId), String(sessionId));
+        const topSeq = records.length === 0 ? 0 : records[0].seq;
+        // Same seed as the panel: installing the plugin must not light up every
+        // failure a session ever recorded. Writing the watermark notifies this
+        // store's own key listener, which schedules one follow-up recompute.
+        if (seen === null) {
+          writeNumber(seenKey, topSeq);
+          return 0;
+        }
+        const resolvedMap = resolvedOf(sessionId);
         const groups = groupRecords(sortRecords(records));
-        const result = triageGroups(groups, {
+        return triageGroups(groups, {
           keyOf: groupKey,
           isResolved: (key) => resolvedMap[key] !== undefined,
           freshCountOf: (group) => {
             const count = typeof group.count === 'number' ? group.count : 1;
             return freshGroupIn(group, seen, {}) ? count : 0;
           },
-        });
-        return result.attentionNew;
-      }, [records, resolvedMap, seen]);
+        }).attentionNew;
+      };
 
-      if (seen === null) return 0;
-      return attention;
+      const publish = (sessionId) => {
+        const next = compute(sessionId);
+        if (counts.get(sessionId) === next) return;
+        counts.set(sessionId, next);
+        counts = new Map(counts);
+        for (const listener of listeners) listener();
+      };
+
+      const schedule = (sessionId) => {
+        pending.add(sessionId);
+        if (flushTimer !== null) return;
+        flushTimer = window.setTimeout(() => {
+          flushTimer = null;
+          const batch = [...pending];
+          pending.clear();
+          for (const id of batch) publish(id);
+        }, 0);
+      };
+
+      const ensure = (sessionId) => {
+        if (typeof sessionId !== 'string' || sessionId === '') return;
+        if (watchers.has(sessionId)) return;
+        const session = sessionOf(sessions, sessionId);
+        if (session === undefined) return;
+        const onChange = () => schedule(sessionId);
+        const disposers = [
+          subscribeOf(session.eventSource, onChange),
+          subscribeOf(session, onChange),
+          subscribeStoreKey(SEEN_PREFIX + sessionId, onChange),
+          subscribeStoreKey(RESOLVED_PREFIX + sessionId, onChange),
+        ];
+        watchers.set(sessionId, () => {
+          for (const dispose of disposers) dispose();
+        });
+        publish(sessionId);
+      };
+
+      return {
+        ensure,
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        getSnapshot() {
+          return counts;
+        },
+        dispose() {
+          if (flushTimer !== null) window.clearTimeout(flushTimer);
+          flushTimer = null;
+          pending.clear();
+          for (const dispose of watchers.values()) dispose();
+          watchers.clear();
+          listeners.clear();
+        },
+      };
+    }
+
+    /** A row reads the shared count map; `ensure` is idempotent and seeds on first sight. */
+    function useRowUnreadCount(store, sessionId) {
+      if (store !== undefined && typeof sessionId === 'string' && sessionId !== '') store.ensure(sessionId);
+      const subscribe = useCallback(
+        (listener) => (store !== undefined ? store.subscribe(listener) : () => {}),
+        [store],
+      );
+      const getSnapshot = useCallback(() => (store !== undefined ? store.getSnapshot() : new Map()), [store]);
+      const counts = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+      const value = typeof sessionId === 'string' ? counts.get(sessionId) : undefined;
+      return typeof value === 'number' ? value : 0;
     }
 
     /* ------------------------------------------------------------------ fold */
@@ -1962,7 +2150,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         "Get-ChildItem -LiteralPath '{dir}' -Force | Select-Object -First 20 Name,Length",
       ],
       'cause.notdir': ["Get-Item -LiteralPath '{path}' | Select-Object FullName,PSIsContainer"],
-      'cause.module': ['python -m pip install {module}'],
+        'cause.module': ['python -m pip show {module}'],
       'cause.command': ["Get-Command '{command}' -ErrorAction SilentlyContinue | Select-Object Name,Source", "Get-Command '{command}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source"],
       'cause.nospace': [
         "Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}",
@@ -1989,7 +2177,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       'cause.port': ["ss -ltnp 'sport = :{port}' 2>/dev/null || lsof -nP -iTCP:{port} -sTCP:LISTEN"],
       'cause.enoent': ["test -e '{path}' && ls -ld '{path}' || ls -la '{dir}' | head -20"],
       'cause.notdir': ["ls -ld '{path}'"],
-      'cause.module': ['python -m pip install {module}'],
+      'cause.module': ['python -m pip show {module}'],
       'cause.command': ["command -v '{command}' || type -a '{command}'"],
       'cause.nospace': ['df -h .'],
       'cause.nogit': ['git rev-parse --show-toplevel', 'ls -la | head -20'],
@@ -2080,11 +2268,15 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       const unixPath = path.charAt(0) === '/';
       const windowsPath = /^[A-Za-z]:[\\/]/.test(path);
       const unixText = /\bash:|\/bin\/sh\b|\bsh: \d+:/i.test(raw) || /command not found/i.test(raw);
-      const platform = windowsPath || (!unixPath && !unixText) ? 'ps' : 'posix';
+      const windowsText = /\b(?:PowerShell|WinError|cmd\.exe|PS C:\\)/i.test(raw) ||
+        /不是内部或外部命令|系统找不到/i.test(raw);
+      // A drive path is the strongest host signal; otherwise prefer an explicit
+      // shell marker, and treat mixed Windows/POSIX wording as ambiguous -> ps.
+      const platform = windowsPath || (!unixPath && !unixText) || windowsText ? 'ps' : 'posix';
       // PowerShell closes a literal quote by doubling it; a POSIX shell closes
       // the string, escapes the quote and reopens it.
       const quoted = (value) => {
-        if (value === '' || /[\u0000-\u001f]/.test(value)) return '';
+        if (value === '' || value.length > 512 || /[\u0000-\u001f]/.test(value)) return '';
         return platform === 'ps' ? value.replace(/'/g, "''") : value.replace(/'/g, "'\\''");
       };
       return {
@@ -2226,7 +2418,11 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       const out = [];
       for (const cmd of value) {
         if (typeof cmd !== 'string' || cmd.trim() === '' || cmd.length > 300) return null;
-        out.push(cmd.trim());
+        const line = cmd.trim();
+        // Custom rules come from user-edited JSON: allow a single pipe for
+        // filtering, never shell chaining, substitution or redirection.
+        if (/[\u0000-\u001f\u007f]|(?:\$\()|[`;&<>]|\|\|/.test(line)) return null;
+        out.push(line);
       }
       return out;
     }
@@ -2234,6 +2430,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     /** Reset to built-in tables, then prepend validated rules. Returns { count, error }. */
     function applyCustomCauses(raw) {
       const parsed = normalizeCustomCauses(raw);
+      // A failed edit must not wipe the rules that are already working.
+      if (parsed.error) return { count: 0, error: parsed.error };
       CAUSES.splice(0, CAUSES.length, ...CAUSE_BASE);
       for (const key of Object.keys(NEXT_ACTIONS)) if (!(key in NEXT_BASE)) delete NEXT_ACTIONS[key];
       for (const key of Object.keys(FIX_COMMANDS)) if (!(key in WIN_BASE)) delete FIX_COMMANDS[key];
@@ -2241,7 +2439,6 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       Object.assign(NEXT_ACTIONS, NEXT_BASE);
       Object.assign(FIX_COMMANDS, WIN_BASE);
       Object.assign(FIX_COMMANDS_POSIX, POSIX_BASE);
-      if (parsed.error) return { count: 0, error: parsed.error };
       const custom = parsed.rules.map((rule) => {
         return {
           re: new RegExp(escapeRe(rule.match), 'i'),
@@ -2322,10 +2519,12 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     /* --- end inlined from src/injection.js --- */
 
     let customCausesReady = false;
+    let customCausesSnapshot = null;
     function ensureCustomCauses() {
-      if (customCausesReady) return { count: 0, error: null };
-      customCausesReady = true;
       const saved = readStoreString(CUSTOM_CAUSES_KEY);
+      if (customCausesReady && saved === customCausesSnapshot) return { count: 0, error: null };
+      customCausesReady = true;
+      customCausesSnapshot = saved;
       const result = applyCustomCauses(saved === null ? '' : saved);
       clearFoldCache();
       return result;
@@ -2521,8 +2720,11 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
      * child card must name its child. `sid` is a short fingerprint of the session
      * that issued the prompt, so a marker pasted from another session cannot tick
      * off a card here; markers without `sid` remain valid for backward compat.
+     * An optional `nonce` is a per-session random challenge: when the monitor
+     * issues one, only a marker carrying that exact sid and nonce is accepted,
+     * so another session's prompt cannot be replayed to tick off a card here.
      */
-    const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?(?:[ \t]+sid=([A-Za-z0-9_-]{1,32}))?$/;
+    const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?(?:[ \t]+sid=([A-Za-z0-9_-]{1,32}))?(?:[ \t]+nonce=([A-Za-z0-9_-]{1,32}))?$/;
 
     /** Short, stable fingerprint of a session id (FNV-1a, base36). */
     function sessionTagOf(sessionId) {
@@ -2536,12 +2738,13 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     }
 
     /** Build the exact marker line the agent must copy at the end of its answer. */
-    function markerOf(record, sessionId) {
+    function markerOf(record, sessionId, nonce) {
       if (record === undefined || record === null) return '';
       let text = 'ERROR-MONITOR-FIXED seq=' + String(record.seq);
       if (typeof record.child === 'string' && record.child !== '') text += ' child=' + record.child;
       const sid = sessionTagOf(sessionId);
       if (sid !== '') text += ' sid=' + sid;
+      if (typeof nonce === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(nonce)) text += ' nonce=' + nonce;
       return text;
     }
 
@@ -2585,17 +2788,19 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
             seq,
             child: typeof match[2] === 'string' ? match[2] : '',
             sid: typeof match[3] === 'string' ? match[3] : '',
+            nonce: typeof match[4] === 'string' ? match[4] : '',
           });
         }
       }
       return found;
     }
 
-    function fixedSeqsIn(entries, expectedSid) {
+    function fixedSeqsIn(entries, expectedSid, expectedNonce) {
       const parent = new Set();
       const children = new Map();
       if (!Array.isArray(entries)) return { parent, children };
       const wantSid = typeof expectedSid === 'string' ? expectedSid : '';
+      const wantNonce = typeof expectedNonce === 'string' ? expectedNonce : '';
       // Only the newest assistant message is the final answer. A marker written
       // earlier, before the agent went on calling tools, is not a final report.
       let finalText = '';
@@ -2621,7 +2826,13 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       }
       if (finalText === '') return { parent, children };
       for (const marker of trailingMarkers(finalText)) {
-        if (wantSid !== '' && marker.sid !== '' && marker.sid !== wantSid) continue;
+        if (wantNonce !== '') {
+          // A nonce-bearing card is strict: no sid, wrong sid or wrong nonce
+          // (including another session's replay) cannot resolve it.
+          if (marker.nonce !== wantNonce || marker.sid !== wantSid) continue;
+        } else if (wantSid !== '' && marker.sid !== '' && marker.sid !== wantSid) {
+          continue;
+        }
         if (marker.child === '') {
           parent.add(marker.seq);
           continue;
@@ -2840,12 +3051,18 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       }
       const key = cacheKey + ':c' + causeEpoch;
       const cached = foldCache.get(key);
-      if (cached !== undefined && cached.entries === entries && cached.length === entries.length) {
+      if (
+        cached !== undefined &&
+        cached.entries === entries &&
+        cached.length === entries.length &&
+        cached.firstEntry === entries[0]
+      ) {
         return cached.records;
       }
       if (
         cached !== undefined &&
         entries.length > cached.length &&
+        entries[0] === cached.firstEntry &&
         entries[cached.length - 1] === cached.lastEntry
       ) {
         const delta = foldErrorsWithState(entries, {
@@ -2856,6 +3073,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         const state = {
           entries,
           length: entries.length,
+          firstEntry: entries[0],
           lastEntry: entries[entries.length - 1],
           records: cached.records.concat(delta.records),
           calls: delta.calls,
@@ -2868,6 +3086,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       const state = {
         entries,
         length: entries.length,
+        firstEntry: entries[0],
         lastEntry: entries[entries.length - 1],
         records: fresh.records,
         calls: fresh.calls,
@@ -3143,7 +3362,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     /* --------------------------------------------------------------- styles */
 
     const CSS = `
-.emx-root { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; }
+.emx-root { isolation: isolate; display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; }
 .emx-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; row-gap: 4px; padding: 12px 14px 8px; flex: none; }
 .emx-headTitle { font-weight: 600; font-size: 13px; }
 .emx-headMeta { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
@@ -3265,6 +3484,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     function mount(ctx) {
       migrateLegacyStorage();
       const slots = ctx.slots;
+      const rowUnread = createRowUnreadStore(ctx);
+      ctx.effect(() => () => rowUnread.dispose(), 'error-monitor: row unread store');
 
       function ErrorItem(props) {
         const { record, t, locale, isNew, session, onHandled, sessionId, resolved, onResolve, onUnresolve, note, childFailures, thrashCount, autoRules } = props;
@@ -3286,14 +3507,18 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           if (resolved) {
             if (typeof onUnresolve === 'function') onUnresolve(key);
           } else {
-            if (typeof onResolve === 'function') onResolve(key, watermarkOf(record));
+            if (typeof onResolve === 'function') onResolve(key, watermarkOf(record), record);
           }
         }, [resolved, onResolve, onUnresolve, record]);
-        const timer = useRef(null);
+        const copyTimer = useRef(null);
+        const sendTimer = useRef(null);
+        const fixCopyTimer = useRef(null);
 
         useEffect(
           () => () => {
-            if (timer.current !== null) window.clearTimeout(timer.current);
+            if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+            if (sendTimer.current !== null) window.clearTimeout(sendTimer.current);
+            if (fixCopyTimer.current !== null) window.clearTimeout(fixCopyTimer.current);
           },
           [],
         );
@@ -3404,8 +3629,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           } catch {
             setCopyState(t('item.copyFailed'));
           }
-          if (timer.current !== null) window.clearTimeout(timer.current);
-          timer.current = window.setTimeout(() => setCopyState(''), 2200);
+          if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+          copyTimer.current = window.setTimeout(() => setCopyState(''), 2200);
         }, [detail, t]);
 
         // Sending costs tokens, so the default message is a short digest plus the
@@ -3421,7 +3646,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
             // A child generation's failures live in the child's own transcript:
             // handing the agent the parent id makes it read the wrong event.
             const childId = record.fromChild && typeof record.childId === 'string' ? record.childId : '';
-            const marker = markerOf(record, sessionId);
+            const marker = markerOf(record, sessionId, sessionNonceOf(sessionId));
             setSendState('sending');
             const text = t(templateKey, {
               source: label,
@@ -3444,14 +3669,14 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
               const failed = result !== undefined && result.ok === false;
               setSendState(failed ? 'failed' : 'sent');
               // Handing the failure to the agent is the strongest sign it was read.
-              if (!failed && typeof onHandled === 'function') onHandled(watermarkOf(record));
+              if (!failed && typeof onHandled === 'function') onHandled();
             } catch {
               setSendState('failed');
             }
-            if (timer.current !== null) window.clearTimeout(timer.current);
-            timer.current = window.setTimeout(() => setSendState(''), 3200);
+            if (sendTimer.current !== null) window.clearTimeout(sendTimer.current);
+            sendTimer.current = window.setTimeout(() => setSendState(''), 3200);
           },
-          [session, label, record.turn, record.code, record.tool, record.seq, timeText, summary, causeKey, causeText, argsText, record.args, record.fromChild, record.childId, sessionRef, t],
+          [session, label, record.turn, record.code, record.tool, record.seq, timeText, summary, causeKey, causeText, argsText, record.args, record.fromChild, record.childId, sessionRef, onHandled, t],
         );
 
         const onSendFull = useCallback(
@@ -3491,8 +3716,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           } catch {
             setFixCopyState(t('item.fixCopyFailed'));
           }
-          if (timer.current !== null) window.clearTimeout(timer.current);
-          timer.current = window.setTimeout(() => setFixCopyState(''), 2200);
+          if (fixCopyTimer.current !== null) window.clearTimeout(fixCopyTimer.current);
+          fixCopyTimer.current = window.setTimeout(() => setFixCopyState(''), 2200);
         }, [fixCommands, t]);
 
         const statusText =
@@ -3763,6 +3988,10 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         const onSaveCustom = useCallback(() => {
           const result = applyCustomCauses(customText);
           if (result.error !== null) {
+            // applyCustomCauses clears the table before validating: restore the
+            // last persisted rules so a rejected edit does not silently disable
+            // every custom cause in the running panel.
+            applyCustomCauses(readStoreString(CUSTOM_CAUSES_KEY) || '');
             setCustomStatus({ type: 'error', text: t('custom.error.' + result.error) });
             return;
           }
@@ -3837,19 +4066,45 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           if (changed) writeAutoFix(sessionId, ledger);
           if (ticked > 0) setAutoTicked((value) => value + ticked);
         }, [fixedSeqs, records, childRecords, resolvedMap, sessionId, markReadThrough]);
-        const freshGroup = useCallback((group) => freshGroupIn(group, seen, seenChildren), [seen, seenChildren]);
+        // Parent failure notices already count their child, so the panel must not
+        // count the same child failure a second time in "new" / attention badges.
+        const noticeChildren = useMemo(() => noticeChildrenOf(records), [records]);
+        const freshGroup = useCallback(
+          (group) => freshGroupIn(group, seen, seenChildren, noticeChildren),
+          [seen, seenChildren, noticeChildren],
+        );
         /** How many occurrences of a group arrived after the reader's watermark. */
         const freshCountOf = useCallback((group) => {
           const count = typeof group.count === 'number' ? group.count : 1;
           return freshGroup(group) ? count : 0;
         }, [freshGroup]);
+        // One mark for both sequence spaces: a child card advances its own child
+        // watermark, a parent card advances the parent watermark.
+        const markHandled = useCallback(
+          (record) => {
+            if (record === undefined || record === null) return;
+            if (record.fromChild) {
+              if (typeof record.childId !== 'string' || record.childId === '') return;
+              const newest = Array.isArray(record.seqs) ? record.seqs.map(Number).reduce((a, b) => Math.max(a, b), record.seq) : record.seq;
+              if (!Number.isFinite(newest)) return;
+              const childSeen = readSeenChildren(sessionId);
+              if (typeof childSeen[record.childId] === 'number' && childSeen[record.childId] >= newest) return;
+              childSeen[record.childId] = newest;
+              writeSeenChildren(sessionId, childSeen);
+            } else if (typeof markReadThrough === 'function') {
+              markReadThrough(watermarkOf(record));
+            }
+          },
+          [sessionId, markReadThrough],
+        );
         const onResolve = useCallback(
-          (key, seq) => {
+          (key, seq, record) => {
             markResolved(sessionId, key, Date.now());
             // Declaring a failure fixed is also a statement that it was read.
             if (typeof markReadThrough === 'function' && typeof seq === 'number') markReadThrough(seq);
+            if (record !== undefined) markHandled(record);
           },
-          [sessionId, markReadThrough],
+          [sessionId, markReadThrough, markHandled],
         );
         const onUnresolve = useCallback((key) => unmarkResolved(sessionId, key), [sessionId]);
         const freshRecord = useCallback((record) => freshGroup(record), [freshGroup]);
@@ -3881,6 +4136,17 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         const [autoTicked, setAutoTicked] = useState(0);
         const [ruleLearned, setRuleLearned] = useState('');
         const [rulePending, setRulePending] = useState(0);
+        // Cancel pending/cooling-down rule prompts when auto-rules is switched off
+        // or the View moves to another session.
+        useEffect(() => {
+          if (!autoRules && sessionId !== undefined) {
+            clearInjectionRetriesFor(sessionId);
+            setRulePending(0);
+          }
+          return () => {
+            if (sessionId !== undefined) clearInjectionRetriesFor(sessionId);
+          };
+        }, [autoRules, sessionId]);
         const [rulesOpen, setRulesOpen] = useState(false);
         const visibleEntries = useMemo(
           () =>
@@ -3914,11 +4180,11 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           const zh = translator('zh');
           let rulesChanged = false;
           let announced = '';
-          const queueInjection = (pendingKey, announcedKey, text, isRetry) => {
+          const queueInjection = (pendingKey, announcedKey, text, isRetry, maxSeq) => {
             if (!isRetry && (injected[announcedKey] || pendingInjections.has(pendingKey))) return false;
             const delay = injectionDelayMs(budget, Date.now());
             if (delay > 0) {
-              scheduleInjectionRetry(pendingKey, delay, () => queueInjection(pendingKey, announcedKey, text, true));
+              scheduleInjectionRetry(pendingKey, delay, () => queueInjection(pendingKey, announcedKey, text, true, maxSeq));
               return false;
             }
             clearInjectionRetry(pendingKey);
@@ -3927,13 +4193,16 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
               pendingInjections.delete(pendingKey);
               if (!ok) {
                 const backoff = recordInjectionFailure(budget);
-                scheduleInjectionRetry(pendingKey, backoff, () => queueInjection(pendingKey, announcedKey, text, true));
+                scheduleInjectionRetry(pendingKey, backoff, () => queueInjection(pendingKey, announcedKey, text, true, maxSeq));
                 return;
               }
               recordInjectionSuccess(budget);
               const ledger = readInjectedRules(sessionId);
               ledger[announcedKey] = Date.now();
               writeInjectedRules(sessionId, ledger);
+              // A rejected/cancelled reminder must not mark the failures read;
+              // acceptance is the first proof the session actually got the rule.
+              if (typeof markReadThrough === 'function') markReadThrough(maxSeq);
             };
             session.prompt([{ type: 'text', text }], 'queue').then(
               (result) => onDone(!(result !== undefined && result.ok === false)),
@@ -3974,25 +4243,14 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
             const ruleText = ui(nextKey);
             const causeText = causeKey === null ? '' : ui(causeKey);
             const fullText = t('rule.injected.prompt', { rule: causeText, ruleText });
-            if (queueInjection(pendingKey, announcedKey, fullText, false)) announced = causeText;
+            const newest = Array.isArray(group.seqs) ? group.seqs.map(Number).reduce((a, b) => Math.max(a, b), group.seq) : group.seq;
+            if (queueInjection(pendingKey, announcedKey, fullText, false, newest)) announced = causeText;
           }
           const prefix = sessionId + '|';
           let waiting = 0;
           for (const key of injectionRetries.keys()) if (key.startsWith(prefix)) waiting += 1;
           setRulePending(waiting);
           if (rulesChanged) writeSessionRules(sessionId, rules);
-          // Learning a rule means the repeats have been digested: mark them read
-          // so they stop counting as new failures in the badge and banner.
-          if (typeof markReadThrough === 'function') {
-            for (const group of grouped) {
-              if (group.fromChild || group.source === 'turn' || group.source === 'subagent') continue;
-              if (group.count < LOOP_MIN_COUNT && thrashOf(group) < THRASH_MIN_COUNT) continue;
-              const seqs = Array.isArray(group.seqs) ? group.seqs : [];
-              let newest = 0;
-              for (const seq of seqs) if (Number.isFinite(seq) && seq > newest) newest = seq;
-              if (newest > 0) markReadThrough(newest);
-            }
-          }
           if (announced !== '') setRuleLearned(announced);
         }, [autoRules, grouped, thrashOf, session, sessionId, t, locale, markReadThrough]);
         // Counting records rather than groups: "3 new" reads as three failures,
@@ -4301,14 +4559,14 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                   { className: 'emx-list' },
                   mainGroups.slice(0, renderLimit).map((record) =>
                     h(ErrorItem, {
-                      key: record.id,
+                      key: groupKey(record),
                       record,
                       t,
                       locale,
                       session,
                       sessionId,
                       isNew: freshRecord(record),
-                      onHandled: record.fromChild ? undefined : markReadThrough,
+                      onHandled: markHandled,
                       resolved: resolvedMap[groupKey(record)] !== undefined,
                       childFailures: childFailuresOf(record),
                       thrashCount: thrashOf(record),
@@ -4363,7 +4621,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                       { className: 'emx-noteList' },
                                       resolvedGroups.slice(0, quietLimit).map((record) =>
                                         h(ErrorItem, {
-                                          key: 'resolved-' + record.id,
+                                          key: 'resolved-' + groupKey(record),
                                           record,
                                           t,
                                           locale,
@@ -4371,7 +4629,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                           sessionId,
                                           note: true,
                                           isNew: false,
-                                          onHandled: record.fromChild ? undefined : markReadThrough,
+                                          onHandled: markHandled,
                                           resolved: true,
                                           childFailures: childFailuresOf(record),
                                           thrashCount: thrashOf(record),
@@ -4400,7 +4658,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                       { className: 'emx-noteList' },
                                       noteGroups.slice(0, quietLimit).map((record) =>
                                         h(ErrorItem, {
-                                          key: 'note-' + record.id,
+                                          key: 'note-' + groupKey(record),
                                           record,
                                           t,
                                           locale,
@@ -4408,7 +4666,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                           sessionId,
                                           note: true,
                                           isNew: false,
-                                          onHandled: record.fromChild ? undefined : markReadThrough,
+                                          onHandled: markHandled,
                                           resolved: resolvedMap[groupKey(record)] !== undefined,
                                           childFailures: childFailuresOf(record),
                                           thrashCount: thrashOf(record),
@@ -4498,16 +4756,20 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           const locale = normalizeLocale(useActiveLocale(ctx));
           const t = useMemo(() => translator(locale), [locale]);
           const sessionId = typeof props.sessionId === 'string' && props.sessionId !== '' ? props.sessionId : undefined;
-          // The row seeds the watermark on first sight too, so only failures that
-          // arrive after the user actually saw the session count as unread.
-          const unread = useRowUnread(ctx, sessionId);
+          // The shared store seeds the watermark on first sight too, so only
+          // failures that arrive after the user actually saw the session count
+          // as unread; all rows read one coalesced snapshot.
+          const unread = useRowUnreadCount(rowUnread, sessionId);
           // The leading seat is only mounted on idle rows; on active rows the
           // status dots replace it. The trailing seat covers those active rows
           // and stays blank when idle so an idle row never shows two triangles.
+          // Call the hook unconditionally in both seats: React's hook order must
+          // not depend on the `trailing` flag, even when the leading seat has no
+          // status service to read.
           const status =
-            trailing && typeof props.useSessionStatus === 'function'
+            typeof props.useSessionStatus === 'function'
               ? props.useSessionStatus((snapshot) =>
-                  sessionId !== undefined && isRecord(snapshot) && typeof snapshot.get === 'function'
+                  trailing && sessionId !== undefined && isRecord(snapshot) && typeof snapshot.get === 'function'
                     ? snapshot.get(sessionId)
                     : undefined,
                 )

@@ -16,8 +16,8 @@ dsh plugin add github:alb233/dsh-error-monitor
 DSH `>=0.2.2-rc.1 <0.5.0-0`（见 `package.json` 的 `engines.dsh`），覆盖 0.2.2-rc.1 起的
 0.2.x、整个 0.3.x 与 0.4.x 线，含 `0.3.0-rc.2`、`0.4.0-rc.1` 这类预发布版。DSH 在加载插件时按这个范围校验，
 所以 0.3.x / 0.4.x 内的小版本和 rc 升级不需要插件跟着重新发版。
-已在 `0.3.0-rc.2` 与 `0.4.0-rc.1` 上核对插件用到的接口：`slots.inject` / `slots.register` 注册
-`conversation.view` 与 `sidebar.session.row.leading` 插槽（由
+ 已在 `0.3.0-rc.2` 与 `0.4.0-rc.1` 上核对插件用到的接口：`slots.inject` / `slots.register` 注册
+ `conversation.view`、`sidebar.session.row.leading` 与 `sidebar.session.row.trailing` 插槽（由
 `@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-ui-workspace` / 侧栏提供），
 以及 `locale`、`sessions`（`list` / `subagentAddress` / `using` / `retain`）与
 每个 session 绑定上的 `eventSource.getSnapshot()` 服务。
@@ -35,6 +35,17 @@ DSH `>=0.2.2-rc.1 <0.5.0-0`（见 `package.json` 的 `engines.dsh`），覆盖 0
 注入提醒」这套流程是**可选**的，默认不开启。面板筛选栏里的「自动规则注入」开关
 默认关，此时插件只显示卡片、不往会话里注入任何消息，需要修复时请点卡片上的
 「直接修复」按钮手动处理。只有你主动打开该开关，才会启用规则学习与自动注入。
+
+## 安全模型
+
+插件把报错原文、路径、命令输出与自定义规则都当作**不可信文本**：
+
+- 修复建议命令只从固定模板生成；从错误文本里提取的包名/路径先做白名单字符校验、
+  单引号转义与长度上限（512 字符），不满足就整块隐藏，绝不拼接进 shell 命令。
+- 自定义原因里的命令拒绝控制符、命令链与命令替换，避免把用户粘贴的报错文本变成可执行指令。
+- 自动修复标记带会话 `sid` 与每会话随机 `nonce`，且只认最终回答末尾的独立一行，
+  代码块中的示例文本不算数；其他会话或旧标记不会误触发「已修复」。
+- 规则学习注入带窗口、冷却与指数退避；该开关默认关闭，插件本身不联网、不写会话外文件。
 
 ## 它显示什么
 
@@ -92,11 +103,13 @@ finished" 之类（记为「子智能体异常」）。子会话自己的遗言�
 
 - 标签页固定叫「会话报错」；只有左侧会话行显示未读状态。
 - 某个会话有需要处理的未读失败（中断整轮、同一调用连续失败三次，或子智能体没跑完就退出）
-  时，左侧那一行的状态点会换成红色警告三角；模型自己重试过去的失败不会点亮它。
-- 这个三角画在宿主 `sidebar.session.row.leading` 插槽里，而 DSH 0.3 只在会话行空闲（idle）
+  时，左侧那一行会出现红色警告三角；模型自己重试过去的失败不会点亮它。
+- 空闲会话的三角画在宿主 `sidebar.session.row.leading` 插槽里，而 DSH 0.3 只在会话行空闲（idle）
   时才渲染这个插槽：会话运行中、等待审批，或行上有更高优先级的状态提醒时，那个位置显示的
-  是宿主自己的状态点，三角要等会话回到空闲才出现；已归档或空白的会话行不渲染它。未读数
-  本身不受影响，打开「会话报错」标签页始终能看到。
+  是宿主自己的状态点；1.7.5 起这类活跃会话由 `sidebar.session.row.trailing` 插槽的红三角补上，
+  空闲时仍只显示前导三角，避免双三角；已归档或空白的会话行不渲染它。未读数本身不受影响，
+  打开「会话报错」标签页始终能看到。侧栏各行共用一个按事件批次合并计算的未读计数 store，
+  不逐行订阅各自的 Session 事件流。
 - 视图内，面板顶部的红色横幅（`sticky`）统计你上次查看之后新增的数量，并提供
   「标记已读」；还有未读时，表头总数也是红的。
 - 更早的失败不在实时窗口里：「加载更早记录」每次拉一页 Turn 对齐的记录
@@ -146,7 +159,7 @@ finished" 之类（记为「子智能体异常」）。子会话自己的遗言�
 npm run check
 ```
 
-- `tools/check-render.mjs`——用迷你 React 渲染真实 hook 的回归测试主力（24 条）：自动规则
+- `tools/check-render.mjs`——用迷你 React 渲染真实 hook 的回归测试主力（27 条）：自动规则
   默认关、重复失败学习规则并注入提醒、修复标记自动折叠卡片、抖动循环在筛选下仍留主列表、
   已解决根因再次失败会重新拉起横幅和侧栏行提示、围栏代码块里的标记不解决卡片、自动解决
   通知常驻直到手动关闭、模块以包名注册、旧脚手架 id 下的键首次加载时迁移且不覆盖新值。
@@ -293,9 +306,9 @@ node tools/audit-error-summaries.mjs --self-test
 
 ## 它住在哪
 
-注册为 `conversation.view`，所以出现在会话的 View 标签行，与 对话 / 上下文 / 编队 /
-统计 并列。未读三角注册到 `sidebar.session.row.leading`（宿主只在空闲的会话行渲染它，
-见「怎么读」）。没有任何面向模型的东西：
+ 注册为 `conversation.view`，所以出现在会话的 View 标签行，与 对话 / 上下文 / 编队 /
+ 统计 并列。未读三角注册到 `sidebar.session.row.leading`（宿主只在空闲的会话行渲染它）
+ 与 `sidebar.session.row.trailing`（活跃会话，见「怎么读」）。没有任何面向模型的东西：
 宿主半边是一个空的 `apply()`，只为让 Loader 有一行。
 
 样式表由视图主体渲染，所以画在它之外的（侧栏三角）用内联样式而不是 class。
@@ -307,12 +320,33 @@ node tools/audit-error-summaries.mjs --self-test
 
 ## 更新记录
 
+### 1.7.7
+
+- **DSH 槽位契约与侧栏性能**（P0/P1）：`.emx-root` 补 `isolation: isolate`，避免 sticky
+  横幅遮挡会话 View 标签栏；侧栏未读计数改为所有行共享的 `createRowUnreadStore(ctx)`，
+  每会话只有一个监听者，事件突发按 tick 合并成一次重算，行组件只读计数快照而不订阅
+  `eventSource`；`check-render.mjs` 用可订阅的 store 回归验证突发合并与会话隔离，并同步
+  README 里的槽位说明与测试计数。
+- **不可信文本不再变成可执行命令**（P1）：根因分类 `cause.module` 的建议改为
+  `python -m pip show {module}`（先查证再安装）；`custom-causes.js` 拒绝含控制符、
+  命令链（`;` `&` `|` `||` `<` `>`）与命令替换（`$(` 反引号）的自定义命令；
+  路径/模块占位符超过 512 字符时整块隐藏。
+- **修复标记按会话绑定随机 nonce**（P1）：`markerOf` 生成的标记带
+  `sid=<sessionId> nonce=<随机串>`，`fixedSeqsIn` 在 nonce 存在时严格校验，
+  防止另一个会话中的同序号标记误把本会话卡片标记为已修复。
+- **隐私扫描与发布包**（P1/P2）：`privacy-scan.mjs` 改为逐行全量匹配（同行多个 IP 不再漏报），
+  `check-privacy.mjs` 覆盖未跟踪非忽略文件；`package.json` 的 `files` 移除 `tools/*.mjs`
+  （仅构建/校验用，不随包发布）；`release.mjs` 的 `publishFiles` 跳过符号链接。
+- **其他**（P2）：`touchSeenIndex` 淘汰会话时同步清理 `injectionBudget` / `sessionNonces`
+  / 注入重试计时器；`check-dsh040-slots.mjs` 在没有本地 DSH checkout 时明确标示
+  「仅对照固定契约快照」而非把快照当成实测结果；`check-render.mjs` 新增跨会话 nonce 回归。
+
 ### 1.7.6
 
 - **发布链路自动同步本机 profile**（P2）：`scripts/release.mjs` 发布后自动发现 DSH profile
-  与已安装副本，把 `package.json` / `pnpm-lock.yaml` 的版本钉到新版本（或 `--pnpm` 走
-  `pnpm add`），并将 npm 发布包中的全部文件同步到已安装副本；新增 `--sync-only` 用于
-  发布后单独同步，`--profile` / `--plugin` / `DSH_PROFILES_DIR` 可指定位置。
+  与已安装副本，把 `package.json` 的 `dependencies` 版本钉到新版本（或 `--pnpm` 走
+  `pnpm add`，由 pnpm 自行更新锁文件），并将 npm 发布包中的全部文件同步到已安装副本；
+  新增 `--sync-only` 用于发布后单独同步，`--profile` / `--plugin` / `DSH_PROFILES_DIR` 可指定位置。
 - **发布前校验本机 DSH 版本**：从 `release.local.json`、环境变量或常见安装位置发现 DSH，
   用 `tools/dsh-compat.mjs` 校验 `engines.dsh` 与本机 DSH 版本兼容，避免再次出现
   「新版本已发布但本地仍被禁用」。

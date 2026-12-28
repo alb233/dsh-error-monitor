@@ -63,7 +63,12 @@ function dynamicRules() {
   return out;
 }
 
-export const PRIVACY = BASE.concat(dynamicRules());
+function globalRule(rule) {
+  const flags = rule.re.flags.includes('g') ? rule.re.flags : rule.re.flags + 'g';
+  return { ...rule, re: new RegExp(rule.re.source, flags) };
+}
+
+export const PRIVACY = BASE.concat(dynamicRules()).map(globalRule);
 
 /** SVG path geometry contains decimal runs that look like IPv4 literals; strip them. */
 function scrubGeometry(line) {
@@ -75,8 +80,9 @@ export function scanLine(line, rules = PRIVACY) {
   const hits = [];
   const scrubbed = scrubGeometry(line);
   for (const rule of rules) {
-    const matches = scrubbed.match(rule.re);
-    if (!matches) continue;
+    // Every occurrence on a line matters, not just the first one: a log line
+    // can carry two IPs or two tokens and a single-match scan misses the second.
+    const matches = [...scrubbed.matchAll(rule.re)].map((m) => m[0]);
     const sensitive = rule.allow ? matches.filter((m) => !rule.allow(m)) : matches;
     for (const value of sensitive) hits.push(rule.why + '  ' + value);
   }

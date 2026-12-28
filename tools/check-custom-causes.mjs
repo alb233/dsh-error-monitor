@@ -34,6 +34,14 @@ assert.equal(normalizeCustomCauses('[{"match":"a"},{"match":"A"}]').error, 'dupl
 assert.equal(normalizeCustomCauses('[{"match":"a","cause":"bad"}]').error, 'invalid_cause');
 assert.equal(normalizeCustomCauses('[{"match":"a","next":"' + 'x'.repeat(401) + '"}]').error, 'invalid_next');
 assert.equal(normalizeCustomCauses('[{"match":"a","commands":{"win32":["x","y","z","w"]}}]').error, 'invalid_commands');
+for (const badCmd of ['echo hi;calc', 'echo hi && calc', 'echo hi || calc', 'echo $(calc)', 'echo `calc`', 'echo hi > a.txt']) {
+  assert.equal(
+    normalizeCustomCauses(JSON.stringify([{ match: 'a', commands: { win32: [badCmd] } }])).error,
+    'invalid_commands',
+    'custom command must reject shell chaining: ' + badCmd,
+  );
+}
+assert.equal(normalizeCustomCauses(JSON.stringify([{ match: 'a', commands: { win32: ['netstat -ano | findstr 3000'] } }])).error, null);
 assert.equal(
   normalizeCustomCauses(JSON.stringify(Array.from({ length: CUSTOM_CAUSES_CAP + 1 }, (_, i) => ({ match: 'm' + i })))).error,
   'too_many',
@@ -56,11 +64,11 @@ assert.deepEqual(FIX_COMMANDS['cause.custom.my_case'], ['echo win']);
 assert.deepEqual(FIX_COMMANDS_POSIX['cause.custom.my_case'], ['echo posix']);
 assert.equal(causeKeyOf({ message: 'ERR_MY_CUSTOM 123 failed', raw: '' }), 'cause.custom.my_case');
 
-// Invalid input rolls back to the built-in tables and never leaves partial rules.
+// Invalid input leaves the previously applied rules intact (no wipe on a bad edit).
 const bad = applyCustomCauses('not json');
 assert.equal(bad.error, 'invalid_json');
-assert.equal(CAUSES.length, BASE_CAUSE_COUNT);
-assert.equal(causeKeyOf({ message: 'ERR_MY_CUSTOM 123 failed', raw: '' }), null);
+assert.equal(CAUSES.length, BASE_CAUSE_COUNT + 1);
+assert.equal(causeKeyOf({ message: 'ERR_MY_CUSTOM 123 failed', raw: '' }), 'cause.custom.my_case');
 
 // The shipped example parses and applies cleanly.
 assert.equal(applyCustomCauses(CUSTOM_CAUSES_EXAMPLE).error, null);

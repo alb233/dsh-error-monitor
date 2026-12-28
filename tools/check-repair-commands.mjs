@@ -29,7 +29,7 @@ const cases = [
     'missing module',
     { path: '', raw: "ModuleNotFoundError: No module named 'pandas'" },
     'cause.module',
-    (out) => out[0] === 'python -m pip install pandas',
+    (out) => out[0] === 'python -m pip show pandas',
   ],
   [
     'dns host',
@@ -119,6 +119,18 @@ const cases = [
     { path: '', raw: "ModuleNotFoundError: No module named 'pandas;calc'" },
     'cause.module',
     (out) => out.length === 0,
+  ],
+  [
+    'an overlong injected path hides the block',
+    { path: 'C:\\proj\\' + 'a'.repeat(600), raw: 'os error 2' },
+    'cause.enoent',
+    (out) => out.length === 0,
+  ],
+  [
+    'mixed Windows and POSIX wording stays on the PowerShell table',
+    { path: '', raw: 'PowerShell: bash: command not found; OSError: [WinError 10048] : bind: 0.0.0.0:3000' },
+    'cause.port',
+    (out) => out.length > 0 && out[0].startsWith('Get-NetTCPConnection'),
   ],
 ];
 

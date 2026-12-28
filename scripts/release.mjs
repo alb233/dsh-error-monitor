@@ -48,10 +48,11 @@ const REGISTRY_WAIT_MS = 180_000;
 function publishFiles() {
   const out = new Set();
   const add = (p) => {
-    if (fs.existsSync(p) && fs.statSync(p).isFile()) out.add(p);
+    if (!fs.existsSync(p) || fs.lstatSync(p).isSymbolicLink()) return;
+    if (fs.statSync(p).isFile()) out.add(p);
   };
   const walk = (p) => {
-    if (!fs.existsSync(p)) return;
+    if (!fs.existsSync(p) || fs.lstatSync(p).isSymbolicLink()) return;
     if (fs.statSync(p).isFile()) {
       add(p);
       return;
@@ -388,6 +389,7 @@ console.log('');
 
 /* --sync-only is the local post-release step: check compatibility + sync profile -- */
 if (syncOnly) {
+  privacyGate();
   checkLocalDsh();
   const infoSync = await registryInfo();
   const published = Boolean(infoSync && infoSync.versions && infoSync.versions[next]);

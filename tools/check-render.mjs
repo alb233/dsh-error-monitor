@@ -14,10 +14,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { markerOf } from '../src/markers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const clientFile = process.env.CLIENT_FILE || path.join(here, '..', 'client.js');
 const rawSrc = fs.readFileSync(clientFile, 'utf8');
+const nonceSrc = rawSrc.replace(
+  "(Date.now().toString(36) + Math.random().toString(36).slice(2, 8)).slice(0, 16)",
+  "'testnonce'",
+);
 const pkgMatch = rawSrc.match(/const PACKAGE = '([^']+)'/);
 const PACKAGE = pkgMatch ? pkgMatch[1] : '@alb233/dsh-error-monitor';
 
@@ -147,11 +152,25 @@ function harness(src, options) {
   const prompts = [];
   const captured = [];
   const promptResults = opts.promptResults || [];
-  const store = (getSnapshot) => ({ subscribe: () => () => {}, getSnapshot });
+  // A subscribable store: the shared sidebar counter relies on real subscribe
+  // notifications and coalesces them, so the harness must be able to fire them.
+  const store = (getSnapshot) => {
+    const listeners = new Set();
+    return {
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot,
+      notify() {
+        for (const listener of listeners) listener();
+      },
+    };
+  };
   const sessionStub = {
     id: 'S1',
     eventSource: store(() => ({ entries, hasMore: false })),
-    getSnapshot() { return { loadingOlder: false }; },
+    ...store(() => ({ loadingOlder: false })),
     prompt(msgs, mode) {
       const i = prompts.length;
       prompts.push({ msgs, mode });
@@ -169,7 +188,15 @@ function harness(src, options) {
     list: store(() => []),
     binding(sessionId) {
       if (!sessionsById.has(sessionId)) {
-        const own = Object.assign({}, sessionStub, { id: sessionId, prompt: sessionStub.prompt });
+        const ownState = store(() => ({ loadingOlder: false }));
+        const own = Object.assign({}, sessionStub, {
+          id: sessionId,
+          eventSource: store(() => ({ entries: [], hasMore: false })),
+          subscribe: ownState.subscribe,
+          getSnapshot: ownState.getSnapshot,
+          notify: ownState.notify,
+          prompt: sessionStub.prompt,
+        });
         sessionsById.set(sessionId, own);
       }
       return { session: sessionsById.get(sessionId) };
@@ -269,6 +296,15 @@ function harness(src, options) {
     renderWithTap,
     renderRow,
     renderRowTrailing,
+    notifySession(sessionId) {
+      const session = sessionsById.get(sessionId);
+      if (session === undefined) return;
+      session.eventSource.notify();
+      session.notify();
+    },
+    sessionStubOf(sessionId) {
+      return sessionsById.get(sessionId);
+    },
     timeoutCalls,
     runTimers,
     storage,
@@ -327,7 +363,7 @@ test('autoRules switch renders checked when enabled', () => {
   assert.equal(switches[0].props['aria-checked'], true, 'switch must render checked when enabled');
 });
 
-test('repeated failures learn a rule, inject Chinese prompt, auto-mark read', () => {
+test('repeated failures learn a rule, inject Chinese prompt, auto-mark read on acceptance', async () => {
   const h = harness(rawSrc, { locale: 'zh', seedSeen: 0, entries: opsFailures(), autoRules: true });
   h.render({ sessionId: 'S1' });
   const rulesRaw = h.storage.get(h.rulesKey);
@@ -338,6 +374,8 @@ test('repeated failures learn a rule, inject Chinese prompt, auto-mark read', ()
   const promptText = h.prompts[0].msgs.map((m) => m.text).join('\n');
   assert.ok(promptText.indexOf('本会话因重复报错形成了一条规则') !== -1, 'injected prompt not Chinese template: ' + promptText);
   assert.ok(promptText.indexOf('处理建议：') !== -1, 'injected prompt lacks 处理建议 prefix');
+  assert.equal(Number(h.storage.get(h.seenKey)), 0, 'queued-but-unaccepted reminder must not mark failures read');
+  await h.flush();
   const seen = Number(h.storage.get(h.seenKey));
   assert.ok(seen >= 3, 'auto-read did not advance watermark: seen=' + seen);
 });
@@ -411,7 +449,7 @@ test('fixed marker auto-marks the failure group resolved (eventSource entries un
   // not a bare array — passing the wrapper made fixedSeqsIn return empty and
   // the card never folded. This harness feeds that exact wrapper shape.
   const PATH = 'C:/rule-test-target.txt';
-  const markerText = '修复完成\nERROR-MONITOR-FIXED seq=13\n';
+  const markerText = '修复完成\n' + markerOf({ seq: 13 }, 'S1', 'testnonce') + '\n';
   const entries = [];
   for (const s of [11, 12, 13]) {
     entries.push({
@@ -424,7 +462,7 @@ test('fixed marker auto-marks the failure group resolved (eventSource entries un
     type: 'durable',
     event: { type: 'assistant/message', seq: 99, time: 4, data: { message: { role: 'assistant', content: [{ type: 'text', text: markerText }] } } },
   });
-  const h = harness(rawSrc, { locale: 'zh', seedSeen: 0, entries });
+  const h = harness(nonceSrc, { locale: 'zh', seedSeen: 0, entries });
   h.render({ sessionId: 'S1' });
   const resolvedRaw = h.storage.get(PACKAGE + '.resolved.S1');
   assert.ok(resolvedRaw, 'fixed marker did not auto-mark the failure group resolved — settled.entries unwrapping is broken');
@@ -575,6 +613,7 @@ test('a resolved root cause that fails again raises the banner and the row alert
 
   // The same root cause fails again later.
   entries.push(turnFail(6, 'upstream gateway returned 502 Bad Gateway'));
+  h.notifySession('S1');
   h.runTimers();
   const again = h.render({ sessionId: 'S1' });
   const banner = findAllByClass(again, 'emx-banner', [])[0];
@@ -594,6 +633,30 @@ test('trailing row alert covers active sessions without duplicating the idle tri
   const running = { running: true, pendingInteraction: undefined, completionUnread: false };
   assert.equal(h.renderRowTrailing('S1', idle), null, 'idle row must not show two triangles');
   assert.ok(h.renderRowTrailing('S1', running), 'running row should show the alert in the trailing seat');
+});
+
+test('sidebar rows share one coalesced counter across a burst of events and sessions', () => {
+  const entries = [turnFail(5, 'upstream gateway returned 502 Bad Gateway')];
+  const h = harness(rawSrc, { locale: 'zh', seedSeen: 0, entries });
+  assert.ok(h.renderRow('S1'), 'leading row alert should be present for the unread failure');
+  assert.equal(h.renderRow('S2'), null, 'an unrelated session has no unread failures');
+
+  // Count how many times the shared counter reads the eventSource snapshot.
+  // The initial compute already happened during renderRow above, so a burst of
+  // 20 synchronous notifications must add exactly one recompute (not 20).
+  let reads = 0;
+  const eventSource = h.sessionStubOf('S1').eventSource;
+  const originalSnapshot = eventSource.getSnapshot;
+  eventSource.getSnapshot = () => {
+    reads += 1;
+    return originalSnapshot();
+  };
+  for (let i = 0; i < 20; i += 1) h.notifySession('S1');
+  assert.equal(h.timeoutCalls.length, 1, 'twenty synchronous notifications must coalesce into one flush');
+  h.runTimers();
+  assert.equal(reads, 1, 'a burst must trigger one recompute, not one per notification');
+  assert.ok(h.renderRow('S1'), 'the row alert survives a coalesced burst');
+  assert.equal(h.renderRow('S2'), null, 'a burst in S1 must not light up S2');
 });
 
 test('a repeated failure is labelled "fix the cause" when auto rules are off, and "rule" only when on', () => {
@@ -636,10 +699,10 @@ test('the auto-resolved notice stays until dismissed and never expires on a time
       type: 'assistant/message',
       seq: 99,
       time: 4,
-      data: { message: { role: 'assistant', content: [{ type: 'text', text: '已修复并重跑验证。\nERROR-MONITOR-FIXED seq=13\n' }] } },
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '已修复并重跑验证。\n' + markerOf({ seq: 13 }, 'S1', 'testnonce') + '\n' }] } },
     },
   });
-  const h = harness(rawSrc, { locale: 'zh', seedSeen: 0, entries });
+  const h = harness(nonceSrc, { locale: 'zh', seedSeen: 0, entries });
   h.render({ sessionId: 'S1' });
   assert.ok(h.storage.get(PACKAGE + '.resolved.S1'), 'trailing marker should auto-resolve the group');
   assert.ok(Number(h.storage.get(h.seenKey)) >= 13, 'auto-resolved failure should stop counting as new');
@@ -739,4 +802,23 @@ test('a resolved card migrated from the old id stays folded and silent', () => {
   assert.equal(h.storage.has(old + '.resolved.S1'), false, 'legacy resolved key should be removed');
   assert.equal(h.storage.get(PACKAGE + '.seen.S1'), '3', 'legacy watermark migrated');
   assert.equal(h.storage.has(old + '.seen.S1'), false, 'legacy watermark key removed');
+});
+
+test('a nonce-bound marker cannot tick off a card in another session', () => {
+  const entries = [];
+  for (const s of [11, 12, 13]) entries.push(fail(s, 'error: INVALID_ARGUMENT glob: invalid type: string, expected a sequence'));
+  entries.push({
+    type: 'durable',
+    event: {
+      type: 'assistant/message',
+      seq: 99,
+      time: 4,
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '已修复。\n' + markerOf({ seq: 13 }, 'S2', 'testnonce') + '\n' }] } },
+    },
+  });
+  const h = harness(nonceSrc, { locale: 'zh', seedSeen: 0, entries });
+  h.render({ sessionId: 'S1' });
+  assert.equal(h.storage.has(PACKAGE + '.resolved.S1'), false, 'S1 must not be resolved by an S2 marker');
+  h.render({ sessionId: 'S2' });
+  assert.ok(h.storage.has(PACKAGE + '.resolved.S2'), 'S2 marker should resolve its own group');
 });
