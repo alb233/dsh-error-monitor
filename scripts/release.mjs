@@ -5,6 +5,8 @@
  *   node scripts/release.mjs                        # release the version in package.json as-is
  *   node scripts/release.mjs --bump patch --yes     # bump first (patch | minor | major), no prompt
  *   node scripts/release.mjs --dry-run              # print what would happen, touch nothing
+ *   node scripts/release.mjs --sync-only             # check DSH compatibility and sync the local profile
+ *   node scripts/release.mjs --sync-only --pnpm      # same, but install into the profile via pnpm add
  *
  * This repository is the source of truth: client.js and README.md are published
  * from here and are never copied from an installed plugin directory. The version
@@ -25,6 +27,8 @@ import net from 'node:net';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import os from 'node:os';
+import { PRIVACY, scanFiles } from '../tools/privacy-scan.mjs';
+import { findDshCheckout, readLocalConfig, satisfiesRange } from '../tools/dsh-compat.mjs';
 
 const REGISTRY = 'https://registry.npmjs.org';
 const PKG = '@alb233/dsh-error-monitor';
@@ -39,28 +43,6 @@ const PROXIES = [
 ];
 /** The registry can take a minute or two to expose a fresh version. */
 const REGISTRY_WAIT_MS = 180_000;
-
-/* ---- privacy gate: nothing machine-specific may leave this repository ---- */
-const BINARY = /\.(png|jpe?g|gif|webp|ico|mp4|mov|zip|tgz|gz|woff2?|ttf|pdf)$/i;
-const ALLOWED_EMAILS = /@users\.noreply\.github\.com$|@example\.(com|org)$/i;
-const homeUser = path.basename(os.homedir());
-const PRIVACY = [
-  { re: /[A-Za-z]:\\Users\\[^\\\s"']+/i, why: 'Windows home path' },
-  { re: /\/Users\/[A-Za-z0-9._-]+\//, why: 'macOS home path' },
-  { re: /\/home\/[A-Za-z0-9._-]+\//, why: 'Linux home path' },
-  { re: /\.dsh-created-plugins[\\/]/, why: 'local DSH plugin directory' },
-  { re: /\.dsh[\\/]profiles[\\/]/, why: 'local DSH profile directory' },
-  { re: /AppData[\\/]/i, why: 'Windows AppData path' },
-  { re: /npm_[A-Za-z0-9]{36}/, why: 'npm token' },
-  { re: /ghp_[A-Za-z0-9]{36}/, why: 'GitHub token' },
-  { re: /github_pat_[A-Za-z0-9_]{20,}/, why: 'GitHub token' },
-  { re: /sk-[A-Za-z0-9]{20,}/, why: 'API key' },
-  { re: /AKIA[0-9A-Z]{16}/, why: 'AWS key' },
-];
-if (homeUser.length >= 3) {
-  const escaped = homeUser.replace(/[^A-Za-z0-9_-]/g, '');
-  PRIVACY.push({ re: new RegExp('\\b' + escaped + '\\b', 'i'), why: 'this machine user name' });
-}
 
 /** Every file npm would put in the tarball, plus package.json itself. */
 function publishFiles() {
@@ -89,37 +71,16 @@ function publishFiles() {
   return out;
 }
 
-function scanPrivacy(files) {
-  const hits = [];
-  for (const file of files) {
-    if (BINARY.test(file)) continue;
-    let text;
-    try {
-      text = fs.readFileSync(file, 'utf8');
-    } catch {
-      continue;
-    }
-    const lines = text.split('\n');
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      for (const rule of PRIVACY) {
-        if (rule.re.test(line)) hits.push(file + ':' + (i + 1) + '  ' + rule.why + '  ' + line.trim().slice(0, 120));
-      }
-      const emails = line.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || [];
-      for (const email of emails) {
-        if (!ALLOWED_EMAILS.test(email)) hits.push(file + ':' + (i + 1) + '  email address  ' + email);
-      }
-    }
-  }
-  return hits;
-}
-
 /** Refuse to publish anything that names this machine, its user, or a secret. */
 function privacyGate() {
   const files = publishFiles();
-  const hits = scanPrivacy(files);
+  const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
+    .split('\0')
+    .filter(Boolean)
+    .map((f) => path.resolve(f));
+  const hits = scanFiles(Array.from(new Set([...[...files].map((f) => path.resolve(f)), ...tracked])), PRIVACY);
   if (hits.length === 0) {
-    console.log('privacy   ' + files.size + ' publishable file(s) clean');
+    console.log('privacy   ' + files.size + ' publishable + ' + tracked.length + ' tracked file(s) clean');
     return;
   }
   const report = hits.slice(0, 20).join('\n  ');
@@ -144,6 +105,8 @@ const opt = (name, fallback) => {
 const dryRun = flag('dry-run');
 const yes = flag('yes');
 const bump = opt('bump', 'none');
+const syncOnly = flag('sync-only');
+const usePnpm = flag('pnpm');
 const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const npmWin = (cmd) => cmd === NPM && process.platform === 'win32';
 const startedAt = Date.now();
@@ -276,13 +239,135 @@ const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 if (pkg.name !== PKG) die('package.json is ' + pkg.name + ', expected ' + PKG);
 
 /* Where the plugin is installed on this machine is machine-specific — never commit it. */
-const localConfig = path.join(root, 'release.local.json');
-const configured = fs.existsSync(localConfig)
-  ? JSON.parse(fs.readFileSync(localConfig, 'utf8')).pluginDir || ''
-  : '';
+const configured = readLocalConfig(root).pluginDir || '';
 const pluginDir = opt('plugin', process.env.DSH_ERROR_MONITOR_PLUGIN || configured);
-if (pluginDir && !fs.existsSync(pluginDir)) {
-  warn('plugin directory not found (' + pluginDir + '); skipping the post-release copy');
+
+/** Checks the local DSH version against engines.dsh before touching the profile. */
+function checkLocalDsh() {
+  const found = findDshCheckout(root);
+  const range = pkg.engines && pkg.engines.dsh;
+  if (!found) {
+    warn('local DSH checkout not found; skipping version compatibility check');
+    return null;
+  }
+  console.log('local dsh  ' + found.version + ' (engines.dsh ' + (range || 'unset') + ')');
+  if (range && !satisfiesRange(found.version, range)) {
+    const msg = 'local DSH ' + found.version + ' does not satisfy engines.dsh ' + range;
+    if (dryRun) warn(msg + ' (a real run would stop)');
+    else die(msg + '; upgrade DSH or update engines.dsh before releasing');
+  }
+  return found;
+}
+
+/** Finds the DSH profile whose package.json pins installed plugins. */
+function findProfile() {
+  // DSH_PROFILE may be a directory or just the profile name (e.g. "desktop").
+  const explicit = opt('profile', process.env.DSH_PROFILE || '');
+  if (explicit) {
+    const candidates = [path.resolve(explicit)];
+    if (!path.isAbsolute(explicit)) {
+      candidates.push(path.join(os.homedir(), '.dsh', 'profiles', explicit));
+    }
+    for (const dir of candidates) if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
+  }
+  if (pluginDir) {
+    let dir = path.resolve(pluginDir);
+    for (let i = 0; i < 6; i += 1) {
+      try {
+        const content = fs.readFileSync(path.join(dir, 'package.json'), 'utf8').replace(/^\uFEFF/, '');
+        const json = JSON.parse(content);
+        if (json.dsh && json.dsh.profile) return dir;
+      } catch {
+        /* keep climbing */
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  const profilesDir = process.env.DSH_PROFILES_DIR || path.join(os.homedir(), '.dsh', 'profiles');
+  if (fs.existsSync(profilesDir)) {
+    for (const name of fs.readdirSync(profilesDir).sort()) {
+      const dir = path.join(profilesDir, name);
+      if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
+    }
+  }
+  return null;
+}
+
+/**
+ * Keeps the local profile pinned to the released version and its installed copy
+ * in sync with every published file — the installed copy is never a source.
+ */
+function syncInstalledProfile(version, published) {
+  const profile = findProfile();
+  if (!profile) {
+    warn('no DSH profile directory found; skipped profile sync');
+    return;
+  }
+  const pkgFile = path.join(profile, 'package.json');
+  let profilePkg;
+  try {
+    profilePkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    warn('cannot read ' + pkgFile + '; skipped profile sync');
+    return;
+  }
+  const installed = path.join(profile, 'node_modules', ...PKG.split('/'));
+  if (!published) {
+    warn(version + ' is not on npm yet; leaving the profile pin unchanged');
+  } else if (usePnpm) {
+    if (dryRun) {
+      console.log('   [dry] (cd ' + profile + ' && pnpm add ' + PKG + '@' + version + ')');
+    } else {
+      try {
+        execFileSync('pnpm', ['add', PKG + '@' + version], { cwd: profile, stdio: 'inherit' });
+      } catch {
+        die('pnpm add failed in ' + profile + '; sync the profile manually');
+      }
+    }
+  } else {
+    const deps = profilePkg.dependencies || {};
+    if (deps[PKG] !== version) {
+      if (dryRun) console.log('   [dry] pin ' + PKG + '@' + version + ' in ' + pkgFile);
+      else {
+        deps[PKG] = version;
+        profilePkg.dependencies = deps;
+        fs.writeFileSync(pkgFile, JSON.stringify(profilePkg, null, 2) + '\n');
+      }
+      console.log('   pinned ' + PKG + '@' + version + ' in profile ' + path.basename(profile));
+    } else {
+      console.log('   profile ' + path.basename(profile) + ' already pins ' + version);
+    }
+  }
+
+  if (!fs.existsSync(installed)) {
+    warn('installed directory not found (' + installed + '); skipped file sync');
+    return;
+  }
+  const installedName = (() => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8')).name || '';
+    } catch {
+      return '';
+    }
+  })();
+  if (installedName !== PKG) {
+    warn('installed copy is ' + (installedName || 'not a package') + ', not ' + PKG + '; skipped file sync');
+    return;
+  }
+  const files = Array.from(publishFiles());
+  if (dryRun) {
+    console.log('   [dry] sync ' + files.length + ' published file(s) -> ' + installed);
+  } else {
+    for (const rel of files) {
+      const dst = path.join(installed, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(rel, dst);
+    }
+    console.log('   synced ' + files.length + ' published file(s) -> ' + installed);
+  }
+  console.log('   fully quit and restart DSH to load ' + version);
 }
 
 const [major, minor, patch] = pkg.version.split('.').map(Number);
@@ -301,6 +386,17 @@ console.log('version   ' + (bump === 'none' ? pkg.version + ' (as in package.jso
 console.log('sources   client.js and README.md are published as they are in the repo');
 console.log('');
 
+/* --sync-only is the local post-release step: check compatibility + sync profile -- */
+if (syncOnly) {
+  checkLocalDsh();
+  const infoSync = await registryInfo();
+  const published = Boolean(infoSync && infoSync.versions && infoSync.versions[next]);
+  if (!published) warn(next + ' is not listed on npm yet; skipping the dependency pin');
+  syncInstalledProfile(next, published);
+  console.log('\nSYNC DONE  ' + PKG + '@' + next);
+  process.exit(0);
+}
+
 /* ---- preflight: nothing that would make the push or the publish fail ---- */
 
 const dirty = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim();
@@ -312,6 +408,7 @@ if (dirty !== '') {
 
 await ensureOrigin();
 privacyGate();
+checkLocalDsh();
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const upstream = execFileSync('git', ['rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
 if (head !== upstream) die('local main is not origin/main; run git pull --ff-only first');
@@ -459,36 +556,8 @@ if (flag('no-publish')) {
 }
 
 /* The installed copy is a consumer of the release, never a source for it. */
-console.log('\n6/7 updating the installed plugin copy (optional)');
-if (pluginDir) {
-  const src = path.join(root, 'client.js');
-  const dst = path.join(pluginDir, 'client.js');
-  const installedName = (() => {
-    try {
-      return JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8')).name || '';
-    } catch {
-      return '';
-    }
-  })();
-  if (!fs.existsSync(pluginDir)) {
-    console.log('   installed plugin not found at ' + pluginDir + '; skipped');
-  } else if (installedName !== PKG) {
-    // DSH materializes a client row by the installed package's name, so this
-    // bundle only loads in a copy installed as PKG. A copy still sitting under
-    // another name (a local scaffold id) would stop loading after the copy.
-    warn(
-      'installed copy at ' + pluginDir + ' is ' + (installedName || 'not a package') + ', not ' + PKG +
-        '; skipped the copy — client.js registers under ' + PKG + ' and would not load there',
-    );
-  } else if (dryRun) {
-    console.log('   [dry] copy the released client.js -> ' + dst);
-  } else {
-    fs.copyFileSync(src, dst);
-    console.log('   copied ' + dst + ' — fully quit and restart DSH to load it');
-  }
-} else {
-  console.log('   no plugin directory configured; skipped');
-}
+console.log('\n6/7 syncing the installed profile and plugin copy (optional)');
+syncInstalledProfile(next, !flag('no-publish') && !dryRun);
 
 console.log(
   dryRun

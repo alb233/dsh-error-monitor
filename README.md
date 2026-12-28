@@ -136,10 +136,11 @@ finished" 之类（记为「子智能体异常」）。子会话自己的遗言�
 
 ## 发布前的校验
 
-双语词典、原因表和修复命令都写在 `client.js` 里，没有任何类型检查兜底，所以漏翻一条、
-签名写坏一处，构建期看不出来、用户一眼就看见。纯逻辑已拆到 `src/` 下的三个模块
-（`groups.js`、`triage.js`、`markers.js`），由 `tools/build-bundle.mjs` 内联进 `client.js`，
-校验脚本直接 import 这些模块做行为断言。十个脚本由 `npm run check` 一次跑完：
+双语词典写在 `client.js` 里，没有任何类型检查兜底，所以漏翻一条、签名写坏一处，
+构建期看不出来、用户一眼就看见。纯逻辑已拆到 `src/` 下的六个模块
+（`groups.js`、`triage.js`、`markers.js`、`causes.js`、`custom-causes.js`、`injection.js`），
+由 `tools/build-bundle.mjs` 内联进 `client.js`，校验脚本直接 import 这些模块做行为断言。
+十四个脚本由 `npm run check` 一次跑完：
 
 ```powershell
 npm run check
@@ -159,14 +160,23 @@ npm run check
 - `tools/check-repair-commands.mjs`——修复命令模板能从记录里填参数，且半填的命令
   永远不会显示；两张表（PowerShell / POSIX）覆盖同一批原因，Unix 路径真的会切表；
   含 shell 元字符、引号或换行的取值被拒绝，合法路径按各自 shell 的规则转义。
-- `tools/check-fix-marker.mjs`——修复握手：直接 import `src/markers.js`，用 17 条合成事件
-  断言只有最终回答末尾的独立标记行才生效（围栏、引用、后续说明、仍在调工具的回复都不算），
-  另有 7 条检查中英 `send.fix` 模板里的标记写法与子会话 id。
+- `tools/check-fix-marker.mjs`——修复握手：直接 import `src/markers.js`，用 31 条合成事件
+   断言只有最终回答末尾的独立标记行才生效（围栏、引用、后续说明、仍在调工具的回复都不算），
+   覆盖会话指纹 `sid`、旧标记兼容与多种文本位置，另有若干条检查中英 `send.fix` 模板。
 - `tools/check-subagent-prompts.mjs`——子智能体那条路：卡片把子会话 id 交给 prompt、
   结算失败不被折叠、子会话的未读水位各记各的、25 个上限与每轮 5 个的分批读取都还在。
 - `tools/check-main-hints.mjs`——主会话的提示层：抖动循环按「工具 + 原因」计数并被
   拉出折叠区、原因未知时的建议指向「直接修复」、修复命令跟随失败而不是跟随宿主平台。
 - `tools/check-client-load.mjs`——bundle 仍能解析并注册它的 slot。
+- `tools/check-custom-causes.mjs` 与 `tools/check-injection-budget.mjs`——自定义因果规则的
+   校验/覆盖/回滚，以及自动规则注入的窗口上限、会话隔离与指数退避。
+- `tools/check-privacy.mjs`——隐私回归检查：复用发布脚本的 `tools/privacy-scan.mjs`，
+   扫描所有 git 跟踪文件，拒绝本机用户名、主目录、主机名、真实邮箱、IP、凭据与
+   `release.local.json` 入库（自检夹具里用拼接字符串，避免自身触发规则）。
+- `tools/check-dsh040-slots.mjs`——DSH 0.4 槽位契约冒烟测试：读取本机 DSH 的
+   `slot-catalog.ts` 与 `sessions.using` 契约（找不到时退回 0.4.0-rc.1 固定快照），
+   核对 `conversation.view`、`sidebar.session.row.leading`、`sidebar.session.row.trailing`
+   和 `engines.dsh`，以及 bundle 注入的槽位名都在契约内。
 
 `client.js` 由 `tools/build-bundle.mjs` 从 `src/` 生成，改完纯逻辑模块后运行
 `node tools/build-bundle.mjs`；`npm run check` 的第一步就是 `build-bundle.mjs --check`，
@@ -296,6 +306,22 @@ node tools/audit-error-summaries.mjs --self-test
 布局的其他部分不受影响。
 
 ## 更新记录
+
+### 1.7.6
+
+- **发布链路自动同步本机 profile**（P2）：`scripts/release.mjs` 发布后自动发现 DSH profile
+  与已安装副本，把 `package.json` / `pnpm-lock.yaml` 的版本钉到新版本（或 `--pnpm` 走
+  `pnpm add`），并将 npm 发布包中的全部文件同步到已安装副本；新增 `--sync-only` 用于
+  发布后单独同步，`--profile` / `--plugin` / `DSH_PROFILES_DIR` 可指定位置。
+- **发布前校验本机 DSH 版本**：从 `release.local.json`、环境变量或常见安装位置发现 DSH，
+  用 `tools/dsh-compat.mjs` 校验 `engines.dsh` 与本机 DSH 版本兼容，避免再次出现
+  「新版本已发布但本地仍被禁用」。
+- **DSH 0.4 槽位契约冒烟测试**（P2）：`tools/check-dsh040-slots.mjs` 接入 `npm run check`，
+  校验三个注册槽位、`useSessionStatus`、`sessions.using` 与 bundle 实际注入的槽位名。
+- **隐私防护与泄露清理**：`tools/privacy-scan.mjs` 统一发布门与代码检查的隐私规则
+  （主目录/用户名/主机名/真实邮箱/IP/凭据/本地 profile 路径），覆盖所有 npm 发布文件与
+  git 跟踪文件；`tools/check-privacy.mjs` 接入 `npm run check`；示例中的本地端口
+  改为通用 `3000`，去除上一次调试留下的本机 GUI 端口。
 
 ### 1.7.5
 

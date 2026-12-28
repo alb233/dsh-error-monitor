@@ -99,10 +99,10 @@ export function applyCustomCauses(raw) {
 export const CUSTOM_CAUSES_EXAMPLE = JSON.stringify(
   [
     {
-      match: 'ECONNREFUSED 127.0.0.1:49483',
+      match: 'ECONNREFUSED 127.0.0.1:3000',
       cause: 'cause.custom.local_daemon',
       next: 'Start the local daemon and rerun the failed step.',
-      commands: { win32: ['netstat -ano | findstr 49483'], posix: ['lsof -i :49483'] },
+      commands: { win32: ['netstat -ano | findstr 3000'], posix: ['lsof -i :3000'] },
     },
   ],
   null,
