@@ -13,13 +13,14 @@ dsh plugin add github:alb233/dsh-error-monitor
 
 ## 环境要求
 
-DSH `>=0.2.2-rc.1 <0.4.0-0`（见 `package.json` 的 `engines.dsh`），覆盖 0.2.2-rc.1 起的
-0.2.x 与整个 0.3.x 线，含 `0.3.0-rc.2` 这类预发布版。DSH 在加载插件时按这个范围校验，
-所以 0.3.x 内的小版本和 rc 升级不需要插件跟着重新发版；0.4 起需要重新验证后再放宽上界。
-已在 `0.3.0-rc.2` 上核对插件用到的接口：`slots.inject` / `slots.register` 注册
-`conversation.view` 与 `sidebar.session.row.leading` 插槽（分别由
-`@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-ui-workspace` 提供），
-以及 `locale`、`sidebarRight.mounted`、`sessions.eventSource` 服务。
+DSH `>=0.2.2-rc.1 <0.5.0-0`（见 `package.json` 的 `engines.dsh`），覆盖 0.2.2-rc.1 起的
+0.2.x、整个 0.3.x 与 0.4.x 线，含 `0.3.0-rc.2`、`0.4.0-rc.1` 这类预发布版。DSH 在加载插件时按这个范围校验，
+所以 0.3.x / 0.4.x 内的小版本和 rc 升级不需要插件跟着重新发版。
+已在 `0.3.0-rc.2` 与 `0.4.0-rc.1` 上核对插件用到的接口：`slots.inject` / `slots.register` 注册
+`conversation.view` 与 `sidebar.session.row.leading` 插槽（由
+`@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-ui-workspace` / 侧栏提供），
+以及 `locale`、`sessions`（`list` / `subagentAddress` / `using` / `retain`）与
+每个 session 绑定上的 `eventSource.getSnapshot()` 服务。
 插件在宿主内运行，不需要单独的 Node 运行时，也不访问网络。
 
 ## 适用范围与限制
@@ -295,6 +296,14 @@ node tools/audit-error-summaries.mjs --self-test
 布局的其他部分不受影响。
 
 ## 更新记录
+
+### 1.7.4
+
+- **适配 DSH 0.4.x**：`engines.dsh` 从 `>=0.2.2-rc.1 <0.4.0-0` 放宽为 `>=0.2.2-rc.1 <0.5.0-0`。
+  在 DSH `0.4.0-rc.1` 上核对了 `evaluatePluginCompatibility`、两个插槽
+  （`conversation.view`、`sidebar.session.row.leading`）、`slots.inject` / `slots.register` 契约、
+  `locale`（`getLocale().active` / `subscribe`）、`sessions` 服务与 `eventSource.getSnapshot()`，
+  以及 `dsh.client.inject` 中两个宿主包的存在性，均保持兼容；插件运行代码无需改动。
 
 ### 1.7.3
 

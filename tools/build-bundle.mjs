@@ -51,16 +51,18 @@ const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) ==
 if (isMain) {
   const current = fs.readFileSync(clientPath, 'utf8');
   const next = renderBundle(current, path.join(root, 'src'));
+  const currentLf = current.replace(/\r\n/g, '\n');
   if (process.argv.includes('--check')) {
-    if (current !== next) {
+    if (currentLf !== next) {
       console.error('client.js is out of date with src/ — run: node tools/build-bundle.mjs');
       process.exit(1);
     }
     console.log('client.js matches src/ (' + MODULES.join(', ') + ')');
-  } else if (current === next) {
+  } else if (currentLf === next) {
     console.log('client.js already up to date');
   } else {
-    fs.writeFileSync(clientPath, next);
+    // Preserve the checkout's line endings (core.autocrlf on Windows).
+    fs.writeFileSync(clientPath, current.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
     console.log('client.js rebuilt from ' + MODULES.join(', '));
   }
 }
