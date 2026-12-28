@@ -1,26 +1,15 @@
 /**
- * The cause table lives inside the client bundle, so this script lifts the marked
- * block out of client.js verbatim and exercises it on the signatures the panel
- * meets in practice. Run: node tools/check-error-hints.mjs
+ * The cause table is the source module inlined into client.js, so this script
+ * imports it directly and exercises it on the signatures the panel meets in
+ * practice. Run: node tools/check-error-hints.mjs
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { explainFailure } from '../src/causes.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const file = path.join(here, '..', 'client.js');
-const src = fs.readFileSync(file, 'utf8');
-
-const OPEN = '/* --- error causes (start) --- */';
-const CLOSE = '/* --- error causes (end) --- */';
-const start = src.indexOf(OPEN);
-const end = src.indexOf(CLOSE);
-if (start === -1 || end === -1 || end < start) {
-  console.error('cause block markers not found in client.js');
-  process.exit(1);
-}
-const body = src.slice(start + OPEN.length, end);
-const { explainFailure } = new Function(body + '\nreturn { explainFailure };')();
+const src = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8');
 
 const cases = [
   [

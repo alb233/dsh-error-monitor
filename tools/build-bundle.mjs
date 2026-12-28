@@ -15,15 +15,18 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..');
 const clientPath = path.join(root, 'client.js');
 
-/** Order matters only for readability: groups and triage depend on nothing, markers on nothing. */
-export const MODULES = ['groups.js', 'triage.js', 'markers.js'];
+/** Order matters only for readability: each module is self-contained. */
+export const MODULES = ['groups.js', 'triage.js', 'markers.js', 'causes.js', 'custom-causes.js', 'injection.js'];
 
 export function inlineModule(source) {
   const lines = source.replace(/\r\n/g, '\n').split('\n');
   const out = [];
   for (const line of lines) {
-    // The bundle is a classic script inside a factory closure: `export` is syntax there.
-    const code = line.replace(/^export\s+(?=(const|let|var|function|async|class)\b)/, '');
+    // The bundle is a classic script inside a factory closure: `export` is syntax
+    // there, and `import` lines are already satisfied by earlier inlined modules.
+    const code = line
+      .replace(/^import\s+.*\s+from\s+'\.\/[^']+';\s*$/, '')
+      .replace(/^export\s+(?=(const|let|var|function|async|class)\b)/, '');
     out.push(code === '' ? '' : '    ' + code);
   }
   // A trailing newline in the module would add one more blank indented line.

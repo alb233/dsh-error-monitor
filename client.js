@@ -26,6 +26,28 @@ const RULES_INJECTED_PREFIX = PACKAGE + '.sessionRulesInjected.';
 // An accepted prompt writes a user/message, which re-runs the learning effect;
 // this guard stops the same rule being queued again while that runs in flight.
 const pendingInjections = new Set();
+// Rule injections cost tokens and compete with the user's own prompts. Cap them
+// per session window, add a short cooldown, and back off exponentially when a
+// session refuses a prompt; a successful acceptance clears the failure streak.
+const injectionBudget = new Map();
+const injectionRetries = new Map();
+function clearInjectionRetry(pendingKey) {
+  const timer = injectionRetries.get(pendingKey);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    injectionRetries.delete(pendingKey);
+  }
+}
+function scheduleInjectionRetry(pendingKey, delay, run) {
+  clearInjectionRetry(pendingKey);
+  injectionRetries.set(
+    pendingKey,
+    window.setTimeout(() => {
+      injectionRetries.delete(pendingKey);
+      run();
+    }, delay),
+  );
+}
 // Persisted preference: hide already-resolved cards behind a fold by default.
 const HIDE_RESOLVED_KEY = PACKAGE + '.hideResolvedByDefault.';
 // Opt-in for automatic session-rule learning + injection. OFF by default: until
@@ -51,6 +73,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'panel.loadingOlder': 'Loading…',
         'panel.hasMore': 'Earlier records are not loaded yet',
         'panel.showMore': 'Show {n} earlier entries',
+        'panel.showAll': 'Show all ({n})',
   'panel.notes': '{n} retried by the agent itself',
   'panel.notesHint': 'The agent usually retries these on its own, so usually nothing to do; open to read the raw errors.',
   'panel.quietFold': '{n} folded (resolved or self-retried)',
@@ -98,6 +121,24 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'docs.markAll.desc': 'Only clears the unread badge so the alert stops; the error cards stay exactly as they are — not marked resolved, not deleted.',
         'docs.loadOlder.name': 'Load earlier',
         'docs.loadOlder.desc': 'Reads older records back out of the session log when the list starts mid-history.',
+        'custom.toggle': 'Custom causes',
+        'custom.toggleHint': 'Match your own errors and override their cause, advice and repair commands',
+        'custom.title': 'Custom causes (JSON array, max 50)',
+        'custom.desc': 'Each rule matches a case-insensitive substring of the error. First matching rule wins over built-in causes. Fields: match (required), cause (optional, cause.custom.*), next (optional advice), commands (optional win32/posix string arrays, up to 3 each).',
+        'custom.placeholder': '[{"match":"ERR_MY_CASE","cause":"cause.custom.my_case","next":"What to do next","commands":{"win32":["echo check"],"posix":["echo check"]}}]',
+        'custom.example': 'Insert example',
+        'custom.save': 'Save',
+        'custom.reset': 'Reset',
+        'custom.count': '{n} active',
+        'custom.saved': 'Saved {n} rule(s)',
+        'custom.error.invalid_json': 'Invalid JSON syntax',
+        'custom.error.invalid_shape': 'Expected an array of rule objects',
+        'custom.error.too_many': 'At most 50 rules',
+        'custom.error.invalid_match': 'Each rule needs a non-empty match up to 200 characters',
+        'custom.error.duplicate_match': 'Duplicate match text',
+        'custom.error.invalid_cause': 'cause must look like cause.custom.my_name',
+        'custom.error.invalid_next': 'next must be at most 400 characters',
+        'custom.error.invalid_commands': 'commands.win32 / commands.posix must be arrays of 1-3 strings',
         'filter.empty': 'No failures match this filter',
         'time.now': 'just now',
         'time.min': '{n} min ago',
@@ -309,6 +350,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'rule.badge': 'Session rule',
         'rule.tool': 'Tool: {tool}',
         'rule.learned': 'Repeated failure — saved a session rule and injected it: {rule}',
+        'rule.pending': '{n} rate-limited rule reminder(s) waiting to be injected',
         'rule.injected.prompt':
           'A repeated failure in this session produced a rule: {rule}\nKeep it in mind for the rest of this session so the same error is not repeated.\nSuggested fix: {ruleText}',
         'rules.title': 'Session rules ({n}) — click to show/hide',
@@ -336,6 +378,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'panel.loadingOlder': '加载中…',
         'panel.hasMore': '更早的记录尚未加载',
         'panel.showMore': '显示更早的 {n} 条',
+        'panel.showAll': '全部显示（{n}）',
   'panel.notes': '{n} 条模型已自行重试',
   'panel.notesHint': '模型一般会自己重试，通常不用管；想看原始报错再展开。',
   'panel.quietFold': '{n} 条折叠记录（已解决或自行重试）',
@@ -382,6 +425,24 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'docs.markAll.desc': '只清掉未读角标、让提醒停下来；错误卡片原样保留，不会标记为已解决，也不会删除。',
         'docs.loadOlder.name': '加载更早',
         'docs.loadOlder.desc': '列表从会话中段开始时，从日志里往前补更早的记录。',
+        'custom.toggle': '自定义因果',
+        'custom.toggleHint': '按报错文本匹配自定义根因、下一步建议和修复命令',
+        'custom.title': '自定义因果（JSON 数组，最多 50 条）',
+        'custom.desc': '每条规则按报错中的一段文字匹配（不区分大小写），命中后覆盖内置根因、建议与修复命令；第一条命中的规则优先。字段：match（必填）、cause（可选，cause.custom.*）、next（可选建议）、commands（可选 win32/posix 命令数组，各最多 3 条）。',
+        'custom.placeholder': '[{"match":"ERR_MY_CASE","cause":"cause.custom.my_case","next":"下一步建议","commands":{"win32":["echo check"],"posix":["echo check"]}}]',
+        'custom.example': '填入示例',
+        'custom.save': '保存规则',
+        'custom.reset': '清空',
+        'custom.count': '{n} 条生效',
+        'custom.saved': '已保存 {n} 条',
+        'custom.error.invalid_json': 'JSON 语法错误',
+        'custom.error.invalid_shape': '应为规则对象组成的数组',
+        'custom.error.too_many': '最多 50 条规则',
+        'custom.error.invalid_match': '每条规则需要非空的 match，最长 200 字符',
+        'custom.error.duplicate_match': 'match 文本重复',
+        'custom.error.invalid_cause': 'cause 需形如 cause.custom.my_name',
+        'custom.error.invalid_next': 'next 最长 400 字符',
+        'custom.error.invalid_commands': 'commands.win32 / commands.posix 需为 1–3 条字符串的数组',
         'filter.empty': '没有符合筛选的报错',
         'time.now': '刚刚',
         'time.min': '{n} 分钟前',
@@ -591,6 +652,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         'rule.badge': '本会话规则',
         'rule.tool': '工具：{tool}',
         'rule.learned': '重复报错——已保存本会话规则并注入：{rule}',
+        'rule.pending': '{n} 条规则提醒因限流等待注入',
         'rule.injected.prompt':
           '本会话因重复报错形成了一条规则：{rule}\n请在余下的会话中遵守它，避免再次触发同样的错误。\n处理建议：{ruleText}',
         'rules.title': '本会话规则（{n}）— 点击展开/收起',
@@ -614,6 +676,9 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       return (key, params) => {
         let text = table[key];
         if (text === undefined) text = MESSAGES.en[key];
+        if (text === undefined && typeof key === 'string' && key.startsWith('cause.custom.')) {
+          return key.slice('cause.custom.'.length).replace(/[._-]+/g, ' ');
+        }
         if (text === undefined) return key;
         if (params === undefined) return text;
         return text.replace(PLACEHOLDER, (whole, name) =>
@@ -700,7 +765,10 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       }, [value, delay]);
       useEffect(
         () => () => {
-          if (timer.current !== null) window.clearTimeout(timer.current);
+          if (timer.current !== null) {
+            window.clearTimeout(timer.current);
+            timer.current = null;
+          }
         },
         [],
       );
@@ -709,9 +777,31 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 
     /**
      * Panel state is read here and in the header badge, so a write must wake both.
-     * localStorage alone gives no cross-component notification.
+     * localStorage alone gives no cross-component notification. Listeners are
+     * partitioned by key: a watermark write for one session must not re-render
+     * every sidebar row and every preference hook in the window.
      */
-    const storeListeners = new Set();
+    const storeListeners = new Map();
+
+    function notifyStoreKey(key) {
+      const listeners = storeListeners.get(key);
+      if (listeners !== undefined) for (const listener of listeners) listener();
+    }
+
+    function subscribeStoreKey(key, listener) {
+      let listeners = storeListeners.get(key);
+      if (listeners === undefined) {
+        listeners = new Set();
+        storeListeners.set(key, listeners);
+      }
+      listeners.add(listener);
+      return () => {
+        const current = storeListeners.get(key);
+        if (current === undefined) return;
+        current.delete(listener);
+        if (current.size === 0) storeListeners.delete(key);
+      };
+    }
 
     function readNumber(key) {
       try {
@@ -731,7 +821,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       } catch {
         /* storage unavailable: the panel keeps working, only the watermark resets */
       }
-      for (const listener of storeListeners) listener();
+      notifyStoreKey(key);
     }
 
     /**
@@ -754,7 +844,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       } catch {
         /* storage unavailable: the mark is lost, the panel keeps working */
       }
-      for (const listener of storeListeners) listener();
+      notifyStoreKey(key);
     }
 
     /**
@@ -821,19 +911,13 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     }
 
     function useSeenValue(key) {
-      const subscribe = useCallback((listener) => {
-        storeListeners.add(listener);
-        return () => storeListeners.delete(listener);
-      }, []);
+      const subscribe = useCallback((listener) => subscribeStoreKey(key, listener), [key]);
       const getSnapshot = useCallback(() => readNumber(key), [key]);
       return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     }
 
     function useStoreString(key) {
-      const subscribe = useCallback((listener) => {
-        storeListeners.add(listener);
-        return () => storeListeners.delete(listener);
-      }, []);
+      const subscribe = useCallback((listener) => subscribeStoreKey(key, listener), [key]);
       const getSnapshot = useCallback(() => readStoreString(key), [key]);
       return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     }
@@ -1050,9 +1134,9 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     }
 
     /** Fold durable failures and the live runtime notice into one newest-first list. */
-    function collectRecords(entriesSnapshot, sessionSnapshot) {
+    function collectRecords(entriesSnapshot, sessionSnapshot, cacheKey) {
       const entries = isRecord(entriesSnapshot) ? entriesSnapshot.entries : undefined;
-      let list = foldErrors(entries);
+      let list = foldErrorsCached(entries, cacheKey);
       const notice = isRecord(sessionSnapshot) ? sessionSnapshot.lastAgentError : undefined;
       if (typeof notice === 'string' && notice.trim() !== '') {
         const key = String(notice.trim());
@@ -1112,7 +1196,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         } else {
           return [];
         }
-        const list = foldErrors(entries);
+        const list = foldErrorsCached(entries, 'child:' + childId);
         list.sort((left, right) => right.seq - left.seq);
         return list.map((record) => {
           const copy = Object.assign({}, record, { fromChild: true, childId, child: childId });
@@ -1131,6 +1215,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       sessionsRef.current = sessions;
       // The Session object arrives once the runtime retains its generation.
       const withChildren = options === undefined || options.children !== false;
+      const customVersion = options !== undefined && Number.isFinite(options.customVersion) ? options.customVersion : 0;
       // Only child discovery needs the catalog; a plain unread badge must not
       // wake on every unrelated session being listed.
       const listSnapshot = useStoreValue(withChildren && sessions !== undefined ? sessions.list : undefined);
@@ -1145,8 +1230,14 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         [entriesSnapshot, sessionSnapshot],
       );
       const settled = useThrottledValue(feedInput, 200);
-      const records = useMemo(() => collectRecords(settled.entries, settled.session), [settled]);
-      const fixedSeqs = useMemo(() => fixedSeqsIn(isRecord(settled.entries) ? settled.entries.entries : undefined), [settled.entries]);
+      const records = useMemo(
+        () => collectRecords(settled.entries, settled.session, String(sessionId) + ':v' + customVersion),
+        [settled, sessionId, customVersion],
+      );
+      const fixedSeqs = useMemo(
+        () => fixedSeqsIn(isRecord(settled.entries) ? settled.entries.entries : undefined, sessionTagOf(sessionId)),
+        [settled.entries, sessionId],
+      );
       const topSeq = records.length === 0 ? 0 : records[0].seq;
       const seenKey = SEEN_PREFIX + String(sessionId);
       const seen = useSeenValue(seenKey);
@@ -1183,7 +1274,9 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         }
         const byId = isRecord(listSnapshot) && isRecord(listSnapshot.byId) ? listSnapshot.byId : undefined;
         if (byId !== undefined && typeof sessionId === 'string') {
-          for (const id of Object.keys(byId)) {
+          const keys = Object.keys(byId);
+          for (let k = 0; k < keys.length && k < 400; k += 1) {
+            const id = keys[k];
             const row = byId[id];
             if (isRecord(row) && row.origin === 'subagent' && row.parentId === sessionId) push(id);
           }
@@ -1208,6 +1301,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       const childCursor = useRef(0);
 
       useEffect(() => {
+        if (typeof document !== 'undefined' && document.hidden) return undefined;
         let cancelled = false;
         const ids = childIdsKey === '' ? [] : childIdsKey.split(String.fromCharCode(1));
         // Opening 25 children at once costs 25 retain/release round trips. Read a
@@ -1276,6 +1370,17 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         const timer = window.setInterval(() => setChildTick((value) => value + 1), CHILD_TTL_MS);
         return () => window.clearInterval(timer);
       }, [childIdsKey, withChildren]);
+
+      // A background tab does not need child transcript polls; catch up on the
+      // next activation instead of waking every 20s while hidden.
+      useEffect(() => {
+        if (typeof document === 'undefined') return undefined;
+        const onVisible = () => {
+          if (!document.hidden && childIdsKey !== '') setChildTick((value) => value + 1);
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => document.removeEventListener('visibilitychange', onVisible);
+      }, [childIdsKey]);
 
       // First sight of a session must not light up history either: seed each child's
       // watermark from the failures already read for it, once.
@@ -1405,7 +1510,10 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           return {};
         }
       }, [resolvedRaw]);
-      const records = useMemo(() => collectRecords(entriesSnapshot, sessionSnapshot), [entriesSnapshot, sessionSnapshot]);
+      const records = useMemo(
+        () => collectRecords(entriesSnapshot, sessionSnapshot, sessionId),
+        [entriesSnapshot, sessionSnapshot, sessionId],
+      );
       const topSeq = records.length === 0 ? 0 : records[0].seq;
 
       // The same seed as the panel: installing the plugin must not light up every
@@ -1624,6 +1732,12 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
       return out.length <= 600 ? out : out.slice(0, 600) + '…';
     }
 
+    /* --- inlined from src/causes.js (generated by tools/build-bundle.mjs; edit the source module) --- */
+    /**
+     * Pure cause attribution, next-step advice and repair commands. No React, DOM,
+     * storage or timers; tools/build-bundle.mjs inlines this module into client.js,
+     * and the checks import it directly as an ES module.
+     */
     /* --- error causes (start) --- */
 
     /**
@@ -1753,77 +1867,77 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
      * failure, so they must not decide what the failure is called.
      */
     const NEXT_ACTIONS = {
-  'cause.toolname': 'next.toolname',
-  'cause.malformed': 'next.malformed',
-  'cause.unknownTool': 'next.unknownTool',
-  'cause.askcancelled': 'next.askcancelled',
-  'cause.stale': 'next.stale',
-  'cause.exitcode': 'next.exitcode',
-  'cause.imgtype': 'next.imgtype',
-  'cause.abspath': 'next.abspath',
-  'cause.offline': 'next.offline',
-  'cause.limit': 'next.limit',
-  'cause.pathguard': 'next.pathguard',
-  'cause.approvaloff': 'next.approvaloff',
-  'cause.safetynet': 'next.safetynet',
-  'cause.notread': 'next.notread',
-  'cause.invalidargs': 'next.invalidargs',
-  'cause.compress': 'next.compress',
-  'cause.compresssmall': 'next.compresssmall',
-  'cause.compressnoop': 'next.compressnoop',
-  'cause.compressformat': 'next.compressformat',
-  'cause.compresssplit': 'next.compresssplit',
-  'cause.vision': 'next.vision',
-  'cause.asarpath': 'next.asarpath',
-  'cause.state': 'next.state',
-  'cause.webnet': 'next.webnet',
-  'cause.redirect': 'next.redirect',
-  'cause.quota': 'next.quota',
-  'cause.rate': 'next.rate',
-  'cause.auth': 'next.auth',
-  'cause.forbidden': 'next.forbidden',
-  'cause.editmatch': 'next.editmatch',
-  'cause.editambig': 'next.editambig',
-  'cause.sandbox': 'next.sandbox',
-  'cause.denied': 'next.denied',
-  'cause.timeout': 'next.timeout',
-  'cause.payload': 'next.payload',
-  'cause.module': 'next.module',
-  'cause.coderun': 'next.coderun',
-  'cause.review': 'next.review',
-  'cause.enoent': 'next.enoent',
-  'cause.dns': 'next.net',
-  'cause.refused': 'next.net',
-  'cause.reset': 'next.net',
-  'cause.gateway': 'next.gateway',
-  'cause.jstype': 'next.jstype',
-  'cause.syntax': 'next.syntax',
-  'cause.notdir': 'next.notdir',
-  'cause.inuse': 'next.inuse',
-  'cause.busy': 'next.busy',
-  'cause.pipe': 'next.pipe',
-  'cause.command': 'next.command',
-  'cause.encoding': 'next.encoding',
-  'cause.sqlite': 'next.sqlite',
-  'cause.yaml': 'next.yaml',
-  'cause.json': 'next.json',
-  'cause.eresolve': 'next.eresolve',
-  'cause.npm': 'next.npm',
-  'cause.oom': 'next.oom',
-  'cause.cuda': 'next.cuda',
-  'cause.port': 'next.port',
-  'cause.tls': 'next.tls',
-  'cause.nospace': 'next.nospace',
-  'cause.readonly': 'next.readonly',
-  'cause.mfile': 'next.mfile',
-  'cause.killed': 'next.killed',
-  'cause.nogit': 'next.nogit',
-  'cause.missing': 'next.missing',
-  'cause.traceback': 'next.traceback',
-  'cause.abort': 'next.abort',
-};
+      'cause.toolname': 'next.toolname',
+      'cause.malformed': 'next.malformed',
+      'cause.unknownTool': 'next.unknownTool',
+      'cause.askcancelled': 'next.askcancelled',
+      'cause.stale': 'next.stale',
+      'cause.exitcode': 'next.exitcode',
+      'cause.imgtype': 'next.imgtype',
+      'cause.abspath': 'next.abspath',
+      'cause.offline': 'next.offline',
+      'cause.limit': 'next.limit',
+      'cause.pathguard': 'next.pathguard',
+      'cause.approvaloff': 'next.approvaloff',
+      'cause.safetynet': 'next.safetynet',
+      'cause.notread': 'next.notread',
+      'cause.invalidargs': 'next.invalidargs',
+      'cause.compress': 'next.compress',
+      'cause.compresssmall': 'next.compresssmall',
+      'cause.compressnoop': 'next.compressnoop',
+      'cause.compressformat': 'next.compressformat',
+      'cause.compresssplit': 'next.compresssplit',
+      'cause.vision': 'next.vision',
+      'cause.asarpath': 'next.asarpath',
+      'cause.state': 'next.state',
+      'cause.webnet': 'next.webnet',
+      'cause.redirect': 'next.redirect',
+      'cause.quota': 'next.quota',
+      'cause.rate': 'next.rate',
+      'cause.auth': 'next.auth',
+      'cause.forbidden': 'next.forbidden',
+      'cause.editmatch': 'next.editmatch',
+      'cause.editambig': 'next.editambig',
+      'cause.sandbox': 'next.sandbox',
+      'cause.denied': 'next.denied',
+      'cause.timeout': 'next.timeout',
+      'cause.payload': 'next.payload',
+      'cause.module': 'next.module',
+      'cause.coderun': 'next.coderun',
+      'cause.review': 'next.review',
+      'cause.enoent': 'next.enoent',
+      'cause.dns': 'next.net',
+      'cause.refused': 'next.net',
+      'cause.reset': 'next.net',
+      'cause.gateway': 'next.gateway',
+      'cause.jstype': 'next.jstype',
+      'cause.syntax': 'next.syntax',
+      'cause.notdir': 'next.notdir',
+      'cause.inuse': 'next.inuse',
+      'cause.busy': 'next.busy',
+      'cause.pipe': 'next.pipe',
+      'cause.command': 'next.command',
+      'cause.encoding': 'next.encoding',
+      'cause.sqlite': 'next.sqlite',
+      'cause.yaml': 'next.yaml',
+      'cause.json': 'next.json',
+      'cause.eresolve': 'next.eresolve',
+      'cause.npm': 'next.npm',
+      'cause.oom': 'next.oom',
+      'cause.cuda': 'next.cuda',
+      'cause.port': 'next.port',
+      'cause.tls': 'next.tls',
+      'cause.nospace': 'next.nospace',
+      'cause.readonly': 'next.readonly',
+      'cause.mfile': 'next.mfile',
+      'cause.killed': 'next.killed',
+      'cause.nogit': 'next.nogit',
+      'cause.missing': 'next.missing',
+      'cause.traceback': 'next.traceback',
+      'cause.abort': 'next.abort',
+    };
 
-/* --- repair commands (start) --- */
+    /* --- repair commands (start) --- */
 
     /**
      * The causes whose fix is a terminal command and not a reasoning step. The
@@ -2042,6 +2156,180 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
     }
 
     /* --- error causes (end) --- */
+    /* --- end inlined from src/causes.js --- */
+
+    /* --- inlined from src/custom-causes.js (generated by tools/build-bundle.mjs; edit the source module) --- */
+    /**
+     * User-defined cause overrides. Stored as a JSON array in localStorage; each
+     * rule matches a case-insensitive substring of the normalized error signature
+     * and can override the cause, next-step advice and repair commands. Built-in
+     * rules stay untouched: applying custom rules prepends them and rolls back to
+     * the original tables on every edit.
+     *
+     * tools/build-bundle.mjs inlines this module into client.js, and
+     * tools/check-custom-causes.mjs imports it directly as an ES module.
+     */
+
+
+    const CUSTOM_CAUSES_KEY = '@alb233/dsh-error-monitor.custom-causes.v1';
+    const CUSTOM_CAUSES_CAP = 50;
+    const CAUSE_BASE = CAUSES.slice();
+    const NEXT_BASE = Object.assign({}, NEXT_ACTIONS);
+    const WIN_BASE = Object.assign({}, FIX_COMMANDS);
+    const POSIX_BASE = Object.assign({}, FIX_COMMANDS_POSIX);
+    const CAUSE_NAME = /^cause\.custom\.[a-z0-9][a-z0-9_.-]{0,59}$/;
+
+    function escapeRe(text) {
+      return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    /** Parse and validate the editor text, returning normalized rules or an error code. */
+    function normalizeCustomCauses(raw) {
+      if (typeof raw !== 'string' || raw.trim() === '') return { rules: [], error: null };
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return { rules: [], error: 'invalid_json' };
+      }
+      if (!Array.isArray(parsed)) return { rules: [], error: 'invalid_shape' };
+      if (parsed.length > CUSTOM_CAUSES_CAP) return { rules: [], error: 'too_many' };
+      const rules = [];
+      const seen = new Set();
+      for (let i = 0; i < parsed.length; i += 1) {
+        const item = parsed[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return { rules: [], error: 'invalid_shape' };
+        const match = typeof item.match === 'string' ? item.match.trim() : '';
+        if (match === '' || match.length > 200) return { rules: [], error: 'invalid_match' };
+        const key = match.toLowerCase();
+        if (seen.has(key)) return { rules: [], error: 'duplicate_match' };
+        seen.add(key);
+        let cause = typeof item.cause === 'string' ? item.cause.trim() : '';
+        if (cause === '') cause = 'cause.custom.' + (i + 1);
+        if (!CAUSE_NAME.test(cause)) return { rules: [], error: 'invalid_cause' };
+        const next = typeof item.next === 'string' ? item.next.trim() : '';
+        if (next.length > 400) return { rules: [], error: 'invalid_next' };
+        const commands = item.commands && typeof item.commands === 'object' && !Array.isArray(item.commands)
+          ? item.commands
+          : {};
+        const win32 = normalizeCommands(commands.win32);
+        const posix = normalizeCommands(commands.posix);
+        if (win32 === null || posix === null) return { rules: [], error: 'invalid_commands' };
+        rules.push({ match, cause, next, win32, posix });
+      }
+      return { rules, error: null };
+    }
+
+    function normalizeCommands(value) {
+      if (value === undefined || value === null) return [];
+      if (!Array.isArray(value) || value.length > 3) return null;
+      const out = [];
+      for (const cmd of value) {
+        if (typeof cmd !== 'string' || cmd.trim() === '' || cmd.length > 300) return null;
+        out.push(cmd.trim());
+      }
+      return out;
+    }
+
+    /** Reset to built-in tables, then prepend validated rules. Returns { count, error }. */
+    function applyCustomCauses(raw) {
+      const parsed = normalizeCustomCauses(raw);
+      CAUSES.splice(0, CAUSES.length, ...CAUSE_BASE);
+      for (const key of Object.keys(NEXT_ACTIONS)) if (!(key in NEXT_BASE)) delete NEXT_ACTIONS[key];
+      for (const key of Object.keys(FIX_COMMANDS)) if (!(key in WIN_BASE)) delete FIX_COMMANDS[key];
+      for (const key of Object.keys(FIX_COMMANDS_POSIX)) if (!(key in POSIX_BASE)) delete FIX_COMMANDS_POSIX[key];
+      Object.assign(NEXT_ACTIONS, NEXT_BASE);
+      Object.assign(FIX_COMMANDS, WIN_BASE);
+      Object.assign(FIX_COMMANDS_POSIX, POSIX_BASE);
+      if (parsed.error) return { count: 0, error: parsed.error };
+      const custom = parsed.rules.map((rule) => {
+        return {
+          re: new RegExp(escapeRe(rule.match), 'i'),
+          key: rule.cause,
+        };
+      });
+      CAUSES.unshift(...custom);
+      for (const rule of parsed.rules) {
+        if (rule.next !== '') NEXT_ACTIONS[rule.cause] = rule.next;
+        if (rule.win32.length > 0) FIX_COMMANDS[rule.cause] = rule.win32;
+        if (rule.posix.length > 0) FIX_COMMANDS_POSIX[rule.cause] = rule.posix;
+      }
+      return { count: parsed.rules.length, error: null };
+    }
+
+    const CUSTOM_CAUSES_EXAMPLE = JSON.stringify(
+      [
+        {
+          match: 'ECONNREFUSED 127.0.0.1:49483',
+          cause: 'cause.custom.local_daemon',
+          next: 'Start the local daemon and rerun the failed step.',
+          commands: { win32: ['netstat -ano | findstr 49483'], posix: ['lsof -i :49483'] },
+        },
+      ],
+      null,
+      2,
+    );
+    /* --- end inlined from src/custom-causes.js --- */
+    /* --- inlined from src/injection.js (generated by tools/build-bundle.mjs; edit the source module) --- */
+    /**
+     * Rate limiting for automatic session-rule reminders. Kept pure so the budget
+     * and backoff arithmetic can be tested without booting the UI.
+     */
+    const INJECTION_MAX_PER_SESSION = 3;
+    const INJECTION_WINDOW_MS = 60000;
+    const INJECTION_COOLDOWN_MS = 30000;
+    const INJECTION_MAX_BACKOFF_MS = 240000;
+    const INJECTION_MAX_FAILURES = 3;
+
+    function injectionBudgetOf(map, sessionId) {
+      let budget = map.get(sessionId);
+      if (budget === undefined) {
+        budget = { times: [], cooldownUntil: 0, failures: 0 };
+        map.set(sessionId, budget);
+      }
+      return budget;
+    }
+
+    function injectionDelayMs(budget, now = Date.now()) {
+      if (now < budget.cooldownUntil) return budget.cooldownUntil - now;
+      const windowStart = now - INJECTION_WINDOW_MS;
+      budget.times = budget.times.filter((time) => time > windowStart);
+      if (budget.times.length >= INJECTION_MAX_PER_SESSION) {
+        return INJECTION_WINDOW_MS - (now - budget.times[budget.times.length - INJECTION_MAX_PER_SESSION]) + 50;
+      }
+      return 0;
+    }
+
+    function injectionBackoffMs(failures) {
+      const n = Math.max(1, Math.min(INJECTION_MAX_FAILURES, failures));
+      return Math.min(INJECTION_COOLDOWN_MS * Math.pow(2, n - 1), INJECTION_MAX_BACKOFF_MS);
+    }
+
+    function recordInjectionFailure(budget, now = Date.now()) {
+      budget.failures = Math.min(INJECTION_MAX_FAILURES, budget.failures + 1);
+      const backoff = injectionBackoffMs(budget.failures);
+      budget.cooldownUntil = now + backoff;
+      return backoff;
+    }
+
+    function recordInjectionSuccess(budget, now = Date.now()) {
+      budget.failures = 0;
+      budget.cooldownUntil = 0;
+      budget.times.push(now);
+      const windowStart = now - INJECTION_WINDOW_MS;
+      budget.times = budget.times.filter((time) => time > windowStart);
+    }
+    /* --- end inlined from src/injection.js --- */
+
+    let customCausesReady = false;
+    function ensureCustomCauses() {
+      if (customCausesReady) return { count: 0, error: null };
+      customCausesReady = true;
+      const saved = readStoreString(CUSTOM_CAUSES_KEY);
+      const result = applyCustomCauses(saved === null ? '' : saved);
+      clearFoldCache();
+      return result;
+    }
 
     /** Volatile numbers, paths and whitespace must not split a repeated failure. */
     function normalizeRuleText(text) {
@@ -2228,8 +2516,34 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
      * verification itself.
      */
 
-    /** The seqs the agent reported as fixed. Child sequences restart at 1, so a child card must name its child. */
-    const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?$/;
+    /**
+     * The seqs the agent reported as fixed. Child sequences restart at 1, so a
+     * child card must name its child. `sid` is a short fingerprint of the session
+     * that issued the prompt, so a marker pasted from another session cannot tick
+     * off a card here; markers without `sid` remain valid for backward compat.
+     */
+    const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?(?:[ \t]+sid=([A-Za-z0-9_-]{1,32}))?$/;
+
+    /** Short, stable fingerprint of a session id (FNV-1a, base36). */
+    function sessionTagOf(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return '';
+      let hash = 2166136261;
+      for (let i = 0; i < sessionId.length; i += 1) {
+        hash ^= sessionId.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      return (hash >>> 0).toString(36);
+    }
+
+    /** Build the exact marker line the agent must copy at the end of its answer. */
+    function markerOf(record, sessionId) {
+      if (record === undefined || record === null) return '';
+      let text = 'ERROR-MONITOR-FIXED seq=' + String(record.seq);
+      if (typeof record.child === 'string' && record.child !== '') text += ' child=' + record.child;
+      const sid = sessionTagOf(sessionId);
+      if (sid !== '') text += ' sid=' + sid;
+      return text;
+    }
 
     function isPlainRecord(value) {
       return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -2266,15 +2580,22 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         const match = FIXED_MARKER.exec(line);
         if (match === null) break;
         const seq = Number(match[1]);
-        if (Number.isFinite(seq)) found.push({ seq, child: typeof match[2] === 'string' ? match[2] : '' });
+        if (Number.isFinite(seq)) {
+          found.push({
+            seq,
+            child: typeof match[2] === 'string' ? match[2] : '',
+            sid: typeof match[3] === 'string' ? match[3] : '',
+          });
+        }
       }
       return found;
     }
 
-    function fixedSeqsIn(entries) {
+    function fixedSeqsIn(entries, expectedSid) {
       const parent = new Set();
       const children = new Map();
       if (!Array.isArray(entries)) return { parent, children };
+      const wantSid = typeof expectedSid === 'string' ? expectedSid : '';
       // Only the newest assistant message is the final answer. A marker written
       // earlier, before the agent went on calling tools, is not a final report.
       let finalText = '';
@@ -2286,14 +2607,21 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         const content = message !== undefined && Array.isArray(message.content) ? message.content : [];
         // A message that still calls tools is not the final answer.
         if (content.some((part) => isPlainRecord(part) && (part.type === 'tool-call' || part.type === 'tool_use'))) continue;
-        const text = content
+        const parts = content
           .filter((part) => isPlainRecord(part) && part.type === 'text' && typeof part.text === 'string')
-          .map((part) => part.text)
-          .join('\n');
+          .map((part) => part.text);
+        // Position compatibility: some surfaces carry plain text on the event or
+        // message itself instead of a content-part array.
+        if (parts.length === 0 && typeof data.text === 'string') parts.push(data.text);
+        if (parts.length === 0 && typeof data.content === 'string') parts.push(data.content);
+        if (parts.length === 0 && message !== undefined && typeof message.text === 'string') parts.push(message.text);
+        if (parts.length === 0 && message !== undefined && typeof message.content === 'string') parts.push(message.content);
+        const text = parts.join('\n');
         if (text !== '') finalText = text;
       }
       if (finalText === '') return { parent, children };
       for (const marker of trailingMarkers(finalText)) {
+        if (wantSid !== '' && marker.sid !== '' && marker.sid !== wantSid) continue;
         if (marker.child === '') {
           parent.add(marker.seq);
           continue;
@@ -2312,31 +2640,40 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
      * `tool/result` carrying `error` is a failed tool, and a `command/done`
      * with kind `error` is a failed slash command.
      */
-    function foldErrors(entries) {
+    /**
+     * Fold durable events into failure records. `seed` carries the tool/call
+     * index and last usage from a previous prefix so an incremental fold sees
+     * the same context as a full one.
+     */
+    function foldErrorsWithState(entries, seed) {
       const records = [];
       if (!Array.isArray(entries)) return records;
 
       // A result only carries the call id, so names and target paths are indexed
       // from the matching tool/call first.
-      const calls = new Map();
-      for (const entry of entries) {
-        const event = durableEvent(entry);
-        if (event === undefined || event.type !== 'tool/call') continue;
-        const data = isRecord(event.data) ? event.data : {};
-        if (typeof data.callId !== 'string') continue;
-        calls.set(data.callId, {
-          name: typeof data.name === 'string' ? data.name : null,
-          path: argumentPath(data.arguments),
-          args: argumentSummary(data.arguments),
-        });
+      const calls = seed !== undefined && seed.calls instanceof Map ? new Map(seed.calls) : new Map();
+      const start = seed !== undefined && Number.isFinite(seed.start) ? seed.start : 0;
+      if (start === 0) {
+        for (const entry of entries) {
+          const event = durableEvent(entry);
+          if (event === undefined || event.type !== 'tool/call') continue;
+          const data = isRecord(event.data) ? event.data : {};
+          if (typeof data.callId !== 'string') continue;
+          calls.set(data.callId, {
+            name: typeof data.name === 'string' ? data.name : null,
+            path: argumentPath(data.arguments),
+            args: argumentSummary(data.arguments),
+          });
+        }
       }
 
       // A turn error is often a provider rejecting the request before it emits
       // anything; the last completed request's usage is the closest size clue the
       // window holds, so it rides along on that card.
-      let lastUsage = null;
+      let lastUsage = seed !== undefined && seed.lastUsage !== undefined ? seed.lastUsage : null;
 
-      for (const entry of entries) {
+      for (let i = start; i < entries.length; i += 1) {
+        const entry = entries[i];
         const event = durableEvent(entry);
         if (event === undefined) continue;
         const data = isRecord(event.data) ? event.data : {};
@@ -2477,7 +2814,68 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           records.push(record);
         }
       }
-      return records;
+      return { records, calls, lastUsage };
+    }
+
+    function foldErrors(entries) {
+      return foldErrorsWithState(entries, undefined).records;
+    }
+
+    /**
+     * Durable event arrays grow by append, so a panel or a sidebar row reading
+     * the same session on every event only folds the tail. A prefix mismatch
+     * (history trim or replacement) falls back to a full fold.
+     */
+    const foldCache = new Map();
+    const FOLD_CACHE_CAP = 200;
+    let causeEpoch = 0;
+    function clearFoldCache() {
+      foldCache.clear();
+      causeEpoch += 1;
+    }
+
+    function foldErrorsCached(entries, cacheKey) {
+      if (!Array.isArray(entries) || entries.length === 0 || typeof cacheKey !== 'string') {
+        return foldErrors(entries);
+      }
+      const key = cacheKey + ':c' + causeEpoch;
+      const cached = foldCache.get(key);
+      if (cached !== undefined && cached.entries === entries && cached.length === entries.length) {
+        return cached.records;
+      }
+      if (
+        cached !== undefined &&
+        entries.length > cached.length &&
+        entries[cached.length - 1] === cached.lastEntry
+      ) {
+        const delta = foldErrorsWithState(entries, {
+          calls: cached.calls,
+          lastUsage: cached.lastUsage,
+          start: cached.length,
+        });
+        const state = {
+          entries,
+          length: entries.length,
+          lastEntry: entries[entries.length - 1],
+          records: cached.records.concat(delta.records),
+          calls: delta.calls,
+          lastUsage: delta.lastUsage,
+        };
+        foldCache.set(key, state);
+        return state.records;
+      }
+      const fresh = foldErrorsWithState(entries, undefined);
+      const state = {
+        entries,
+        length: entries.length,
+        lastEntry: entries[entries.length - 1],
+        records: fresh.records,
+        calls: fresh.calls,
+        lastUsage: fresh.lastUsage,
+      };
+      if (foldCache.size >= FOLD_CACHE_CAP) foldCache.delete(foldCache.keys().next().value);
+      foldCache.set(key, state);
+      return state.records;
     }
 
     function mergeRuntimeNotice(records, notice, observedAt, stableSeq) {
@@ -2766,6 +3164,12 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 .emx-autoRulesHint { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
 .emx-docsTrigger { flex: none; }
 .emx-docsPanel { flex: none; display: grid; gap: 1px; max-height: 268px; overflow: auto; padding: 2px 14px 10px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.emx-customPanel { flex: none; display: grid; gap: 8px; padding: 10px 14px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.emx-customText { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 15px; }
+.emx-customArea { width: 100%; min-height: 120px; resize: vertical; box-sizing: border-box; padding: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 15px; color: var(--dsw-alias-text-primary); background: var(--dsw-alias-bg-l2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px; }
+.emx-customBar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.emx-customStatus { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+.emx-customStatusError { color: var(--dsw-alias-state-error-primary); }
 .emx-docsGroup { padding: 6px 0 2px; color: var(--dsw-alias-label-tertiary); font-size: 10px; line-height: 14px; letter-spacing: 0.06em; text-transform: uppercase; }
 .emx-docRow { display: grid; grid-template-columns: 84px 1fr; gap: 10px; padding: 2px 0; font-size: 12px; line-height: 17px; }
 .emx-docName { color: var(--dsw-alias-label-primary); }
@@ -3017,7 +3421,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
             // A child generation's failures live in the child's own transcript:
             // handing the agent the parent id makes it read the wrong event.
             const childId = record.fromChild && typeof record.childId === 'string' ? record.childId : '';
-            const marker = 'ERROR-MONITOR-FIXED seq=' + String(record.seq) + (childId === '' ? '' : ' child=' + childId);
+            const marker = markerOf(record, sessionId);
             setSendState('sending');
             const text = t(templateKey, {
               source: label,
@@ -3250,6 +3654,38 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         );
       }
 
+      function CustomCausesBody(props) {
+        const t = props.t;
+        return h(
+          'div',
+          { className: 'emx-customPanel' },
+          h('div', { className: 'emx-customText' }, t('custom.title')),
+          h('div', { className: 'emx-customText' }, t('custom.desc')),
+          h('textarea', {
+            className: 'emx-customArea',
+            value: props.value,
+            placeholder: t('custom.placeholder'),
+            spellCheck: false,
+            onChange: (event) => props.onChange(event.target.value),
+          }),
+          h(
+            'div',
+            { className: 'emx-customBar' },
+            h('button', { type: 'button', className: 'emx-btn emx-btnQuiet', onClick: props.onSave }, t('custom.save')),
+            h('button', { type: 'button', className: 'emx-btn emx-btnQuiet', onClick: props.onExample }, t('custom.example')),
+            h('button', { type: 'button', className: 'emx-btn emx-btnQuiet', onClick: props.onReset }, t('custom.reset')),
+            h('span', { className: 'emx-customStatus' }, t('custom.count', { n: String(props.count) })),
+            props.status === null
+              ? null
+              : h(
+                  'span',
+                  { className: 'emx-customStatus' + (props.status.type === 'error' ? ' emx-customStatusError' : '') },
+                  props.status.text,
+                ),
+          ),
+        );
+      }
+
       function Monitor(props) {
         const locale = normalizeLocale(useActiveLocale(ctx));
         const t = useMemo(() => translator(locale), [locale]);
@@ -3263,9 +3699,17 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
             : undefined;
 
         const sessionId = given;
+        const [customVersion, setCustomVersion] = useState(0);
+        const [customText, setCustomText] = useState(() => readStoreString(CUSTOM_CAUSES_KEY) || '');
+        const [customStatus, setCustomStatus] = useState(null);
+        const [customOpen, setCustomOpen] = useState(false);
+        const [customCount, setCustomCount] = useState(0);
+        useEffect(() => {
+          setCustomCount(ensureCustomCauses().count);
+        }, []);
         const sessionRules = useSessionRules(sessionId === undefined ? '' : sessionId);
         const { session, records, childRecords, childOverflow, seenChildren, fixedSeqs, topSeq, seen, unread, markRead, markReadThrough, hasMore, loadingOlder, loadOlder } =
-          useErrorFeed(ctx, sessionId, { baseline: true });
+          useErrorFeed(ctx, sessionId, { baseline: true, customVersion });
         const grouped = useMemo(() => groupRecords(sortRecords(records.concat(childRecords))), [records, childRecords]);
         const childCountById = useMemo(() => {
           const counts = new Map();
@@ -3295,7 +3739,52 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         // A very long session must not mount hundreds of raw-carrying cards at
         // once; the list renders a window and grows one notch per click.
         const [renderLimit, setRenderLimit] = useState(50);
+        const [quietLimit, setQuietLimit] = useState(50);
         const [docsOpen, setDocsOpen] = useState(false);
+        const moreButton = (total, limit, onMore, onAll) =>
+          total <= limit
+            ? null
+            : h(
+                'div',
+                { className: 'emx-customBar' },
+                Number.isFinite(limit)
+                  ? h(
+                      'button',
+                      { type: 'button', className: 'emx-btn emx-btnQuiet', onClick: onMore },
+                      t('panel.showMore', { n: String(Math.min(50, total - limit)) }),
+                    )
+                  : null,
+                h(
+                  'button',
+                  { type: 'button', className: 'emx-btn emx-btnQuiet', onClick: onAll },
+                  t('panel.showAll', { n: String(total) }),
+                ),
+              );
+        const onSaveCustom = useCallback(() => {
+          const result = applyCustomCauses(customText);
+          if (result.error !== null) {
+            setCustomStatus({ type: 'error', text: t('custom.error.' + result.error) });
+            return;
+          }
+          writeStoreString(CUSTOM_CAUSES_KEY, customText.trim() === '' ? null : customText);
+          clearFoldCache();
+          setCustomCount(result.count);
+          setCustomVersion((value) => value + 1);
+          setCustomStatus({ type: 'ok', text: t('custom.saved', { n: String(result.count) }) });
+        }, [customText, t]);
+        const onResetCustom = useCallback(() => {
+          setCustomText('');
+          writeStoreString(CUSTOM_CAUSES_KEY, null);
+          applyCustomCauses('');
+          clearFoldCache();
+          setCustomCount(0);
+          setCustomVersion((value) => value + 1);
+          setCustomStatus(null);
+        }, []);
+        const onExampleCustom = useCallback(() => {
+          setCustomText(CUSTOM_CAUSES_EXAMPLE);
+          setCustomStatus(null);
+        }, []);
         const counts = useMemo(() => {
           const map = new Map();
           for (const group of grouped) map.set(group.source, (map.get(group.source) ?? 0) + 1);
@@ -3309,7 +3798,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         // after the same call was rerun and verified, so a group containing that
         // seq can be ticked off here instead of waiting for a click. A mark the
         // user already made is left alone — their state wins.
-        useEffect(() => {
+          useEffect(() => {
           if (fixedSeqs === undefined || (fixedSeqs.parent.size === 0 && fixedSeqs.children.size === 0)) return;
           const ledger = readAutoFix(sessionId);
           let changed = false;
@@ -3391,6 +3880,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
         // looking at it. One line stays until it is dismissed or replaced.
         const [autoTicked, setAutoTicked] = useState(0);
         const [ruleLearned, setRuleLearned] = useState('');
+        const [rulePending, setRulePending] = useState(0);
         const [rulesOpen, setRulesOpen] = useState(false);
         const visibleEntries = useMemo(
           () =>
@@ -3419,10 +3909,38 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           if (typeof sessionId !== 'string' || sessionId === '') return;
           const rules = readSessionRules(sessionId);
           const injected = readInjectedRules(sessionId);
+          const budget = injectionBudgetOf(injectionBudget, sessionId);
           const en = translator('en');
           const zh = translator('zh');
           let rulesChanged = false;
           let announced = '';
+          const queueInjection = (pendingKey, announcedKey, text, isRetry) => {
+            if (!isRetry && (injected[announcedKey] || pendingInjections.has(pendingKey))) return false;
+            const delay = injectionDelayMs(budget, Date.now());
+            if (delay > 0) {
+              scheduleInjectionRetry(pendingKey, delay, () => queueInjection(pendingKey, announcedKey, text, true));
+              return false;
+            }
+            clearInjectionRetry(pendingKey);
+            pendingInjections.add(pendingKey);
+            const onDone = (ok) => {
+              pendingInjections.delete(pendingKey);
+              if (!ok) {
+                const backoff = recordInjectionFailure(budget);
+                scheduleInjectionRetry(pendingKey, backoff, () => queueInjection(pendingKey, announcedKey, text, true));
+                return;
+              }
+              recordInjectionSuccess(budget);
+              const ledger = readInjectedRules(sessionId);
+              ledger[announcedKey] = Date.now();
+              writeInjectedRules(sessionId, ledger);
+            };
+            session.prompt([{ type: 'text', text }], 'queue').then(
+              (result) => onDone(!(result !== undefined && result.ok === false)),
+              () => onDone(false),
+            );
+            return true;
+          };
           for (const group of grouped) {
             if (group.fromChild || group.source === 'turn' || group.source === 'subagent') continue;
             if (group.count < LOOP_MIN_COUNT && thrashOf(group) < THRASH_MIN_COUNT) continue;
@@ -3452,29 +3970,16 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
             // session: two sessions repeating the same cause|tool must not
             // suppress each other's injection while a prompt is still pending.
             const pendingKey = sessionId + '|' + announcedKey;
-            if (injected[announcedKey] || pendingInjections.has(pendingKey)) continue;
             const ui = locale === 'zh' ? zh : en;
-            announced = causeKey === null ? '' : ui(causeKey);
             const ruleText = ui(nextKey);
-            const text = t('rule.injected.prompt', { rule: announced, ruleText });
-            // Only treat a rule as injected once the session has accepted the
-            // prompt (a durable user/message). Before that the composer draft
-            // can still be cancelled, and marking the ledger early made the
-            // announcement silently "fake-succeed": no message in context, no
-            // retry later. Write the ledger after success; on failure or cancel
-            // leave it unset so a future repeat re-queues the reminder.
-            pendingInjections.add(pendingKey);
-            session.prompt([{ type: 'text', text }], 'queue').then(
-              (result) => {
-                pendingInjections.delete(pendingKey);
-                if (result !== undefined && result.ok === false) return;
-                const ledger = readInjectedRules(sessionId);
-                ledger[announcedKey] = Date.now();
-                writeInjectedRules(sessionId, ledger);
-              },
-              () => { pendingInjections.delete(pendingKey); },
-            );
+            const causeText = causeKey === null ? '' : ui(causeKey);
+            const fullText = t('rule.injected.prompt', { rule: causeText, ruleText });
+            if (queueInjection(pendingKey, announcedKey, fullText, false)) announced = causeText;
           }
+          const prefix = sessionId + '|';
+          let waiting = 0;
+          for (const key of injectionRetries.keys()) if (key.startsWith(prefix)) waiting += 1;
+          setRulePending(waiting);
           if (rulesChanged) writeSessionRules(sessionId, rules);
           // Learning a rule means the repeats have been digested: mark them read
           // so they stop counting as new failures in the badge and banner.
@@ -3611,8 +4116,31 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
               },
               (docsOpen ? '▾ ' : '▸ ') + t('docs.toggle'),
             ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'emx-btn emx-btnQuiet emx-docsTrigger',
+                onClick: () => setCustomOpen((value) => !value),
+                'aria-expanded': customOpen,
+                title: t('custom.toggleHint'),
+              },
+              (customOpen ? '▾ ' : '▸ ') + t('custom.toggle') + (customCount > 0 ? ' (' + customCount + ')' : ''),
+            ),
           ),
           docsOpen ? h(DocsBody, { t }) : null,
+          customOpen
+            ? h(CustomCausesBody, {
+                t,
+                value: customText,
+                status: customStatus,
+                count: customCount,
+                onChange: setCustomText,
+                onSave: onSaveCustom,
+                onReset: onResetCustom,
+                onExample: onExampleCustom,
+              })
+            : null,
           h(
             'div',
             { className: 'emx-filters' },
@@ -3709,6 +4237,13 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                   : h('button', { type: 'button', className: 'emx-btn emx-btnQuiet', onClick: dismissNotice }, '\u00d7'),
               )
             : null,
+          rulePending > 0
+            ? h(
+                'div',
+                { className: 'emx-banner emx-bannerQuiet', role: 'status' },
+                h('span', { className: 'emx-bannerText' }, t('rule.pending', { n: String(rulePending) })),
+              )
+            : null,
           sessionRules.length > 0
             ? h(
                 'div',
@@ -3783,14 +4318,11 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                     }),
                   ),
                   mainGroups.length > renderLimit
-                    ? h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'emx-btn emx-btnQuiet',
-                          onClick: () => setRenderLimit((value) => value + 50),
-                        },
-                        t('panel.showMore', { n: String(mainGroups.length - renderLimit) }),
+                    ? moreButton(
+                        mainGroups.length,
+                        renderLimit,
+                        () => setRenderLimit((value) => (Number.isFinite(value) ? value + 50 : value)),
+                        () => setRenderLimit(Infinity),
                       )
                     : null,
                   childOverflow > 0
@@ -3829,7 +4361,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                     h(
                                       'div',
                                       { className: 'emx-noteList' },
-                                      resolvedGroups.slice(0, renderLimit).map((record) =>
+                                      resolvedGroups.slice(0, quietLimit).map((record) =>
                                         h(ErrorItem, {
                                           key: 'resolved-' + record.id,
                                           record,
@@ -3848,6 +4380,12 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                           onUnresolve,
                                         }),
                                       ),
+                                      moreButton(
+                                        resolvedGroups.length,
+                                        quietLimit,
+                                        () => setQuietLimit((value) => (Number.isFinite(value) ? value + 50 : value)),
+                                        () => setQuietLimit(Infinity),
+                                      ),
                                     ),
                                   )
                                 : null,
@@ -3860,7 +4398,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                     h(
                                       'div',
                                       { className: 'emx-noteList' },
-                                      noteGroups.slice(0, renderLimit).map((record) =>
+                                      noteGroups.slice(0, quietLimit).map((record) =>
                                         h(ErrorItem, {
                                           key: 'note-' + record.id,
                                           record,
@@ -3878,6 +4416,12 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                                           onResolve,
                                           onUnresolve,
                                         }),
+                                      ),
+                                      moreButton(
+                                        noteGroups.length,
+                                        quietLimit,
+                                        () => setQuietLimit((value) => (Number.isFinite(value) ? value + 50 : value)),
+                                        () => setQuietLimit(Infinity),
                                       ),
                                     ),
                                   )
@@ -3949,7 +4493,7 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
        * error glyph there instead while the session has unread failures, so the
        * reminder is visible in the sidebar without opening anything.
        */
-      const makeRowAlert = () =>
+      const makeRowAlert = (trailing) =>
         function RowAlert(props) {
           const locale = normalizeLocale(useActiveLocale(ctx));
           const t = useMemo(() => translator(locale), [locale]);
@@ -3957,6 +4501,23 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
           // The row seeds the watermark on first sight too, so only failures that
           // arrive after the user actually saw the session count as unread.
           const unread = useRowUnread(ctx, sessionId);
+          // The leading seat is only mounted on idle rows; on active rows the
+          // status dots replace it. The trailing seat covers those active rows
+          // and stays blank when idle so an idle row never shows two triangles.
+          const status =
+            trailing && typeof props.useSessionStatus === 'function'
+              ? props.useSessionStatus((snapshot) =>
+                  sessionId !== undefined && isRecord(snapshot) && typeof snapshot.get === 'function'
+                    ? snapshot.get(sessionId)
+                    : undefined,
+                )
+              : undefined;
+          if (trailing) {
+            const active = isRecord(status)
+              ? Boolean(status.running) || status.pendingInteraction !== undefined || Boolean(status.completionUnread)
+              : false;
+            if (!active) return null;
+          }
           if (unread <= 0) return null;
           return h(
             'span',
@@ -3989,7 +4550,8 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
 
       const registerRowAlert = () => {
         try {
-          const RowAlert = makeRowAlert();
+          const RowAlert = makeRowAlert(false);
+          const RowAlertTrailing = makeRowAlert(true);
           ctx.effect(
             () =>
               slots.inject('sidebar.session.row.leading', () =>
@@ -4001,6 +4563,21 @@ const AUTO_RULES_KEY = PACKAGE + '.autoRules.';
                     label: () => titleText('row.alert'),
                   },
                   RowAlert,
+                ),
+              ),
+            'error-monitor: session row alert',
+          );
+          ctx.effect(
+            () =>
+              slots.inject('sidebar.session.row.trailing', () =>
+                slots.register(
+                  {
+                    name: 'sidebar.session.row.trailing',
+                    id: PACKAGE + ':alertTrailing',
+                    order: 900,
+                    label: () => titleText('row.alert'),
+                  },
+                  RowAlertTrailing,
                 ),
               ),
             'error-monitor: session row alert',

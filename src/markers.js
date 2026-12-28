@@ -11,8 +11,34 @@
  * verification itself.
  */
 
-/** The seqs the agent reported as fixed. Child sequences restart at 1, so a child card must name its child. */
-export const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?$/;
+/**
+ * The seqs the agent reported as fixed. Child sequences restart at 1, so a
+ * child card must name its child. `sid` is a short fingerprint of the session
+ * that issued the prompt, so a marker pasted from another session cannot tick
+ * off a card here; markers without `sid` remain valid for backward compat.
+ */
+export const FIXED_MARKER = /^ERROR-MONITOR-FIXED[ \t]+seq=(\d+)(?:[ \t]+child=([A-Za-z0-9_.:-]+))?(?:[ \t]+sid=([A-Za-z0-9_-]{1,32}))?$/;
+
+/** Short, stable fingerprint of a session id (FNV-1a, base36). */
+export function sessionTagOf(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return '';
+  let hash = 2166136261;
+  for (let i = 0; i < sessionId.length; i += 1) {
+    hash ^= sessionId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/** Build the exact marker line the agent must copy at the end of its answer. */
+export function markerOf(record, sessionId) {
+  if (record === undefined || record === null) return '';
+  let text = 'ERROR-MONITOR-FIXED seq=' + String(record.seq);
+  if (typeof record.child === 'string' && record.child !== '') text += ' child=' + record.child;
+  const sid = sessionTagOf(sessionId);
+  if (sid !== '') text += ' sid=' + sid;
+  return text;
+}
 
 function isPlainRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -49,15 +75,22 @@ function trailingMarkers(text) {
     const match = FIXED_MARKER.exec(line);
     if (match === null) break;
     const seq = Number(match[1]);
-    if (Number.isFinite(seq)) found.push({ seq, child: typeof match[2] === 'string' ? match[2] : '' });
+    if (Number.isFinite(seq)) {
+      found.push({
+        seq,
+        child: typeof match[2] === 'string' ? match[2] : '',
+        sid: typeof match[3] === 'string' ? match[3] : '',
+      });
+    }
   }
   return found;
 }
 
-export function fixedSeqsIn(entries) {
+export function fixedSeqsIn(entries, expectedSid) {
   const parent = new Set();
   const children = new Map();
   if (!Array.isArray(entries)) return { parent, children };
+  const wantSid = typeof expectedSid === 'string' ? expectedSid : '';
   // Only the newest assistant message is the final answer. A marker written
   // earlier, before the agent went on calling tools, is not a final report.
   let finalText = '';
@@ -69,14 +102,21 @@ export function fixedSeqsIn(entries) {
     const content = message !== undefined && Array.isArray(message.content) ? message.content : [];
     // A message that still calls tools is not the final answer.
     if (content.some((part) => isPlainRecord(part) && (part.type === 'tool-call' || part.type === 'tool_use'))) continue;
-    const text = content
+    const parts = content
       .filter((part) => isPlainRecord(part) && part.type === 'text' && typeof part.text === 'string')
-      .map((part) => part.text)
-      .join('\n');
+      .map((part) => part.text);
+    // Position compatibility: some surfaces carry plain text on the event or
+    // message itself instead of a content-part array.
+    if (parts.length === 0 && typeof data.text === 'string') parts.push(data.text);
+    if (parts.length === 0 && typeof data.content === 'string') parts.push(data.content);
+    if (parts.length === 0 && message !== undefined && typeof message.text === 'string') parts.push(message.text);
+    if (parts.length === 0 && message !== undefined && typeof message.content === 'string') parts.push(message.content);
+    const text = parts.join('\n');
     if (text !== '') finalText = text;
   }
   if (finalText === '') return { parent, children };
   for (const marker of trailingMarkers(finalText)) {
+    if (wantSid !== '' && marker.sid !== '' && marker.sid !== wantSid) continue;
     if (marker.child === '') {
       parent.add(marker.seq);
       continue;

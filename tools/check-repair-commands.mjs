@@ -1,26 +1,16 @@
 /**
- * The repair-command block lives inside the client bundle, so this lifts it out
- * and exercises it on the failures it is meant to serve. Run:
+ * The repair-command table is the source module inlined into the client bundle,
+ * so this imports it directly and exercises it on the failures it is meant to
+ * serve. Run:
  * node tools/check-repair-commands.mjs
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { repairCommands, FIX_COMMANDS, FIX_COMMANDS_POSIX } from '../src/causes.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8');
-const OPEN = '/* --- repair commands (start) --- */';
-const CLOSE = '/* --- repair commands (end) --- */';
-const start = src.indexOf(OPEN);
-const end = src.indexOf(CLOSE);
-if (start === -1 || end === -1 || end < start) {
-  console.error('repair-command block markers not found in client.js');
-  process.exit(1);
-}
-const body = src.slice(start + OPEN.length, end);
-const { repairCommands, FIX_COMMANDS, FIX_COMMANDS_POSIX } = new Function(
-  body + '\nreturn { repairCommands, FIX_COMMANDS, FIX_COMMANDS_POSIX };',
-)();
 
 const cases = [
   [

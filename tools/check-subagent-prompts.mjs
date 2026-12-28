@@ -98,11 +98,13 @@ check(
 
 check(
   'a child marker carries child=<id> and is ticked in its own bucket',
-  source.includes("' child=' + childId") &&
+  source.includes('markerOf(record, sessionId)') &&
     source.includes('fixedSeqs.children.get(childId)') &&
     FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=agent-3') &&
+    FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=agent-3 sid=abc123') &&
     FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12') &&
-    !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child='),
+    !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 child=') &&
+    !FIXED_MARKER.test('ERROR-MONITOR-FIXED seq=12 sid=foreign sid=other'),
   'seq=12 alone must not resolve a parent card; child=<id> goes to its own bucket',
 );
 

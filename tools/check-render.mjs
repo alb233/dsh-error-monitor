@@ -189,7 +189,7 @@ function harness(src, options) {
     },
     slots: {
       inject(name, fn) { return fn(); },
-      register(def, comp) { captured.push({ name: def.name, comp }); },
+      register(def, comp) { captured.push({ name: def.name, id: def.id, comp }); },
     },
     effect(fn) { return fn(); },
   };
@@ -245,10 +245,30 @@ function harness(src, options) {
       states = saved;
     }
   }
+  /** Render the trailing row decoration registered on sidebar.session.row.trailing. */
+  function renderRowTrailing(sessionId, status) {
+    const row = captured.find((c) => c.name === 'sidebar.session.row.trailing' && c.id === PACKAGE + ':alertTrailing');
+    assert.ok(row && typeof row.comp === 'function', 'trailing RowAlert component was not registered');
+    const saved = states;
+    states = rowStates;
+    cursor = 0;
+    effects = [];
+    try {
+      const tree = row.comp({
+        sessionId,
+        useSessionStatus: (selector) => selector(new Map([[sessionId, status]])),
+      });
+      for (const fn of effects) fn.fn();
+      return tree;
+    } finally {
+      states = saved;
+    }
+  }
   return {
     render,
     renderWithTap,
     renderRow,
+    renderRowTrailing,
     timeoutCalls,
     runTimers,
     storage,
@@ -565,6 +585,17 @@ test('a resolved root cause that fails again raises the banner and the row alert
   assert.equal(row.props['aria-label'], '本会话有未读报错');
 });
 
+test('trailing row alert covers active sessions without duplicating the idle triangle', () => {
+  const entries = [turnFail(5, 'upstream gateway returned 502 Bad Gateway')];
+  const h = harness(rawSrc, { locale: 'zh', seedSeen: 0, entries });
+  h.renderWithTap({ sessionId: 'S1' });
+  assert.ok(h.renderRow('S1'), 'leading row alert should be present for the unread failure');
+  const idle = { running: false, pendingInteraction: undefined, completionUnread: false };
+  const running = { running: true, pendingInteraction: undefined, completionUnread: false };
+  assert.equal(h.renderRowTrailing('S1', idle), null, 'idle row must not show two triangles');
+  assert.ok(h.renderRowTrailing('S1', running), 'running row should show the alert in the trailing seat');
+});
+
 test('a repeated failure is labelled "fix the cause" when auto rules are off, and "rule" only when on', () => {
   const off = harness(rawSrc, { locale: 'zh', seedSeen: 0, entries: opsFailures() });
   const offTree = off.render({ sessionId: 'S1' });
@@ -709,4 +740,3 @@ test('a resolved card migrated from the old id stays folded and silent', () => {
   assert.equal(h.storage.get(PACKAGE + '.seen.S1'), '3', 'legacy watermark migrated');
   assert.equal(h.storage.has(old + '.seen.S1'), false, 'legacy watermark key removed');
 });
-

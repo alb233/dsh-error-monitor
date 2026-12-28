@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixedSeqsIn } from '../src/markers.js';
+import { fixedSeqsIn, markerOf, sessionTagOf } from '../src/markers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8');
@@ -46,6 +46,9 @@ const cases = [
   ['a message that still calls tools is not the final answer', [message(9, [text('ERROR-MONITOR-FIXED seq=13'), call])], [], {}],
   ['an earlier report superseded by later work does not resolve anything', [message(8, [text('ERROR-MONITOR-FIXED seq=14')]), message(9, [text('继续排查别的问题')])], [], {}],
   ['only the newest assistant message is read', [message(8, [text('ERROR-MONITOR-FIXED seq=15')]), message(9, [text('好了，重跑成功。\nERROR-MONITOR-FIXED seq=16')])], [16], {}],
+  ['sid fingerprint matches the session', [message(9, [text('ERROR-MONITOR-FIXED seq=21 sid=' + sessionTagOf('sess-a'))])], [21], {}],
+  ['plain text on the event is read', [{ type: 'event', event: { type: 'assistant/message', seq: 9, data: { text: 'ERROR-MONITOR-FIXED seq=23' } } }], [23], {}],
+  ['plain content string on the message is read', [{ type: 'event', event: { type: 'assistant/message', seq: 9, data: { message: { role: 'assistant', content: 'ERROR-MONITOR-FIXED seq=24' } } } }], [24], {}],
 ];
 
 let failed = 0;
@@ -71,8 +74,9 @@ const checks = [
     (src.match(/\{marker\} \(verbatim\)/g) || []).length + (src.match(/\{marker\}（原样照抄）/g) || []).length === 2,
   ],
   ['no template hard-codes a bare seq marker', !src.includes('ERROR-MONITOR-FIXED seq={seq}')],
-  ['marker is built from the record seq', src.includes("'ERROR-MONITOR-FIXED seq=' + String(record.seq)")],
-  ['child cards append child=<id>', src.includes("' child=' + childId")],
+  ['marker is built by markerOf with the session fingerprint', src.includes('markerOf(record, sessionId)') && markerOf({ seq: 30 }, 'sess-a') === 'ERROR-MONITOR-FIXED seq=30 sid=' + sessionTagOf('sess-a')],
+  ['child cards carry child=<id>', markerOf({ seq: 31, child: 'agent-3' }, 'sess-a') === 'ERROR-MONITOR-FIXED seq=31 child=agent-3 sid=' + sessionTagOf('sess-a')],
+  ['fixedSeqsIn checks the session fingerprint in the monitor', src.includes('fixedSeqsIn(isRecord(settled.entries) ? settled.entries.entries : undefined, sessionTagOf(sessionId))')],
   ['verify step is per-origin', src.includes("verifyStep: childId === '' ? t('send.verifyParent') : t('send.verifyChild')")],
   ['child prompt tells the agent the session ended', src.includes('which has already ended') || src.includes('已经结束的子智能体会话')],
   ['the prompt still asks for a line of its own at the end', src.includes('end the reply with a line of its own: {marker}') || src.includes('才在回复最后单独写一行：{marker}')],
@@ -82,5 +86,17 @@ for (const [name, ok] of checks) {
   console.log((ok ? 'PASS' : 'FAIL') + '  ' + name);
 }
 
-console.log(failed === 0 ? '\nall ' + (cases.length + checks.length) + ' cases pass' : '\n' + failed + ' failing');
+// Sid-scoped cases are exercised with expectedSid; default calls stay backward compatible.
+const sidCases = [
+  ['matching sid accepted', 'sess-a', [message(9, [text('ERROR-MONITOR-FIXED seq=40 sid=' + sessionTagOf('sess-a'))])], [40]],
+  ['foreign sid rejected', 'sess-a', [message(9, [text('ERROR-MONITOR-FIXED seq=41 sid=' + sessionTagOf('sess-b'))])], []],
+  ['legacy marker without sid accepted', 'sess-a', [message(9, [text('ERROR-MONITOR-FIXED seq=42')])], [42]],
+];
+for (const [name, sid, entries, want] of sidCases) {
+  const got = parents(fixedSeqsIn(entries, sessionTagOf(sid)));
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) failed += 1;
+  console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  -> parent [' + got.join(', ') + ']');
+}
+console.log(failed === 0 ? '\nall ' + (cases.length + checks.length + sidCases.length) + ' cases pass' : '\n' + failed + ' failing');
 process.exit(failed === 0 ? 0 : 1);

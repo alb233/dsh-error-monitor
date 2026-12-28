@@ -297,6 +297,25 @@ node tools/audit-error-summaries.mjs --self-test
 
 ## 更新记录
 
+### 1.7.5
+
+- **运行中会话也有侧栏红三角**（P0）：除 `sidebar.session.row.leading` 外再注册 `sidebar.session.row.trailing`
+  （`@alb233/dsh-error-monitor:alertTrailing`），由 `useSessionStatus` 判断仅在会话活跃时显示，空闲会话仍只显示
+  前导三角，避免双三角；未读数与面板完全一致。
+- **修复标记带会话指纹**（P0）：`ERROR-MONITOR-FIXED` 现在附 `sid=<指纹>`，`fixedSeqsIn` 按会话校验，
+  避免跨会话回报误消卡片；无 `sid` 的旧标记继续兼容。同时兼容 `assistant/message` 中
+  `data.text` / `data.content` / `message.text` / `message.content` 文本位置。
+- **自定义原因与修复命令**（P1）：面板新增「自定义因果」编辑器，可添加最多 50 条
+  `cause.custom.*` 规则（匹配串、原因键、处理建议、命令），保存后即时参与归因与折叠缓存失效，
+  可一键载入示例或清空恢复内置规则；非法 JSON、重复匹配与超限时给出明确错误并回滚。
+- **自动规则注入限流与退避**（P1）：每会话 60 秒最多注入 3 条，30 秒冷却，失败按
+  30s / 60s / 120s / 240s 指数退避重试，成功后清零；等待队列在面板横幅可见。`src/injection.js`
+  抽出纯函数并有单测。
+- **长列表「全部显示」与均衡加载**（P1）：主列表及折叠区各自支持逐 50 条加载与一次性全部显示；
+  来源/原因/子智能体卡片按统一上限分配，不再让靠前的工具吃光配额。
+- **工程**：纯逻辑新增 `src/custom-causes.js`、`src/injection.js`；`npm run check` 覆盖 12 组检查
+  （含 81 条原因签名与 31 条修复标记用例）。
+
 ### 1.7.4
 
 - **适配 DSH 0.4.x**：`engines.dsh` 从 `>=0.2.2-rc.1 <0.4.0-0` 放宽为 `>=0.2.2-rc.1 <0.5.0-0`。
@@ -332,7 +351,7 @@ node tools/audit-error-summaries.mjs --self-test
 - **「找不到文件」不再被当成 HTTP 404**：`read` 的 `cannot read "…": not found`、`present` 的 `file not found` 等文件工具自己的措辞并入「文件或路径不存在」，不再先命中宽泛的 `Not Found` 被说成地址或资源不存在。签名用例 70 → 81 条，`tools/check-error-hints.mjs` 现在共 81 条。
 - **压缩被拒按原因分开说**：以前所有压缩拒绝都归到「锚点已过期」，现在区分范围太小（不足 5000 字符）、摘要不比被替换的范围短、`content` 形状不对、范围切开了受保护边界四种，各给对应的处理建议；只有锚点真的不存在才说锚点过期。另补上 `MALFORMED_RESPONSE`（参数不是合法 JSON）、更多参数校验措辞、`deadline exceeded` 与上游响应流中断的签名。
 - **审计脚本打印原因与建议**：`tools/audit-error-summaries.mjs` 对每条记录多输出命中的原因键、原因说明和处理建议（`--locale en` 切英文，默认中文），并在汇总里给出各原因的命中数。签名表、建议表和文案运行时直接从 `client.js` 读取，不再手抄一份。`--self-test` 从 5 个用例扩到 7 个，新增的两条正是上面两处归因，并断言中英文案都存在。
-- **README 写清侧栏红三角何时出现**：DSH 0.3 只在会话行空闲时渲染 `sidebar.session.row.leading`；运行中、等待审批或行上有更高优先级的状态提醒时，那里显示的是宿主自己的状态点，三角要等会话回到空闲才出现。未读数不受影响。
+- **README 写清侧栏红三角何时出现**：DSH 0.3 在会话行空闲时渲染 `sidebar.session.row.leading`，运行中、等待审批或行上有更高优先级的状态提醒时由宿主状态点取代；1.7.5 起这类活跃会话由 `sidebar.session.row.trailing` 的红三角补上，空闲时仍只显示前导三角，未读数不受影响。
 - **发布脚本不再自动跳版本、不再用开发副本覆盖仓库**：`scripts/release.mjs` 默认沿用 `package.json` 的版本，只有显式 `--bump patch|minor|major` 才递增（非法值直接报错）；`--readme` 已移除，`client.js` 与 `README.md` 一律以仓库为准，发布后只把仓库的 `client.js` 单向复制到已安装的插件副本。工作区必须干净，未提交的改动会被拒绝；版本已存在于 npm 时提示改用 `--bump`。
 
 ### 1.7.1
